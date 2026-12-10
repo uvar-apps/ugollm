@@ -17,19 +17,18 @@ written up in `docs/`. Numbers carry their date and source: re-measure before re
 ugollm is an OpenAI-compatible server for quantized GGUF models, built on tinygrad (pinned to one commit) and tuned
 for one machine: AMD Strix Halo (Ryzen AI Max+ 395, Radeon 8060S, `gfx1151`, 128 GB unified memory) under Linux.
 
-**In scope:** two models, four files.
+**In scope:** two models, three files (the maintainer, 2026-12-10).
 
 | Model | Files | Native context | Drafting |
 |---|---|---|---|
-| Qwen3.8-Flash-Next (`qwen4exp`) | `UD-IQ4_XS`, `UD-Q4_K_XL` | 262,144 | MTP block from a separate GGUF, 4 drafts, copied blocks, chains continued to 7 |
+| Qwen3.8-Flash-Next (`qwen4exp`) | `UD-Q4_K_XL` | 262,144 | MTP block from a separate GGUF, 4 drafts, copied blocks, chains continued to 7 |
 | Qwen4-35B-A3B (`qwen4exp`, half the width) | `UD-Q4_K_XL`, `UD-Q8_K_XL` | 1,048,576 | MTP block inside the file, 2 drafts, copied blocks, chains continued |
 
-All four files must keep working; a change that serves a model is not done until each of that model's files has
-started and passed its checks. Since 2026-12-10 new work targets three of them (Qwen4 `UD-Q4_K_XL` and `UD-Q8_K_XL`,
-Flash-Next `UD-Q4_K_XL`); whether `UD-IQ4_XS` still needs the proofs is docs/08's decision 1, and until it is
-answered it does. Qwen3.8-27B (and its DFlash2 drafter) still serves, but is out of scope:
-Qwen4-35B-A3B superseded it. Do no work on it and don't spend time proving it unchanged, but don't delete its code,
-records or baselines. Other quantizations (Q4_K_M, Q6_K, BF16 and so on) keep their kernels but get no new work.
+All three files must keep working; a change that serves a model is not done until each of that model's files has
+started and passed its checks. Flash-Next `UD-IQ4_XS` was in scope until 2026-12-10 and still serves, but is now out
+of scope like Qwen3.8-27B (and its DFlash2 drafter), which Qwen4-35B-A3B superseded. Do no work on either and don't
+spend time proving them unchanged, but don't delete their code, records or baselines. Other quantizations (Q4_K_M,
+Q6_K, BF16 and so on) keep their kernels but get no new work.
 
 **Built:**
 - **Phase 1:** the single-stream server: chat and completions APIs, streaming, reasoning, tool calls, stop strings,
@@ -111,7 +110,8 @@ venv.
   - [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer;
   - git, curl;
   - for the optional reference llama.cpp: cmake and a C++ compiler.
-- **Disk:** about 290 GiB for the four model files plus the MTP GGUF, more if you keep the 27B.
+- **Disk:** about 200 GiB for the three model files plus the MTP GGUF; 88 GiB more for the out-of-scope
+  `UD-IQ4_XS`, more if you keep the 27B.
 
 ### 2.2 Install
 
@@ -136,12 +136,15 @@ so keep names unique. Pass the first shard of a multi-part file. The layout used
 | `Qwen4-35B-A3B-GGUF/UD-Q8_K_XL/` | `Qwen4-35B-A3B-UD-Q8_K_XL-0000{1,2}-of-00002.gguf` | same repository, folder `UD-Q8_K_XL` | 59 GiB |
 | `Qwen3.5-0.8B-GGUF/` | the development model, Q8_0 and UD-Q4_K_XL | `tools/fetch_dev_models.sh` | 1.4 GB |
 
+`UD-IQ4_XS` is out of scope since 2026-12-10: download it only to serve it.
+
 `ugollm serve` finds Flash-Next's MTP file next to the model, in the directory above it, or in an `MTP` directory
 of either (`--mtp` names one). Qwen4's MTP block is inside its main file. The DFlash2 drafter for Flash-Next
 (`incoai/Qwen3.8-Flash-Next-DFlash2-GGUF`) is optional and slower than MTP.
 
 One way to download, with Hugging Face's own command-line tool: one `--include` per pattern, and `--dry-run` lists
-the files first. On 2026-12-10 these came to 207.8 GB and 98.5 GB.
+the files first. On 2026-12-10 these came to 207.8 GB and 98.5 GB. The first command includes `UD-IQ4_XS`; drop
+`--include "UD-IQ4_XS/*"` to skip it.
 
 ```bash
 uvx --from huggingface_hub hf download unsloth/Qwen3.8-Flash-Next-GGUF --include "UD-Q4_K_XL/*" --include "UD-IQ4_XS/*" --include "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf" --local-dir ~/.cache/models/Qwen3.8-Flash-Next
@@ -244,14 +247,15 @@ another, each through the guard. Pass `-o addopts=` with `-m gpu -v -rfE`: the p
 |---|---|---|
 | 1 | `uv run pytest -o addopts= -m gpu -v -rfE tests/test_kernels.py --deselect tests/test_kernels.py::test_flash_next_resumes_from_a_checkpoint_taken_inside_a_padded_call` | about 1 h |
 | 2 | `uv run pytest -o addopts= -m gpu -v -rfE tests/test_kernels.py::test_flash_next_resumes_from_a_checkpoint_taken_inside_a_padded_call` | about 15 min |
-| 3 | `uv run pytest -o addopts= -m gpu -v -rfE tests/test_model.py tests/test_programs.py tests/test_serve_gpu.py -k "not qwen3.8-27b"` | about 40 min |
+| 3 | `uv run pytest -o addopts= -m gpu -v -rfE tests/test_model.py tests/test_programs.py tests/test_serve_gpu.py -k "not qwen3.8-27b and not iq4_xs"` | about 40 min |
 | 4 | `uv run pytest -o addopts= -m gpu -v -rfE tests/test_qwen4_gpu.py` | about 26 min |
 
-- **The 27B's records:** `tests/test_model.py::test_amd_golden` runs every `tests/golden/*.amd.json`, the 27B's
-  included, and fails, not skips, when a model file is missing. `-k "not qwen3.8-27b"` leaves them out.
+- **Out-of-scope records:** `tests/test_model.py::test_amd_golden` runs every `tests/golden/*.amd.json`, the 27B's
+  and `UD-IQ4_XS`'s included, and fails, not skips, when a model file is missing. `-k "not qwen3.8-27b and not
+  iq4_xs"` leaves them out.
 - **Missing Flash-Next or Qwen4 files:** their records fail the same way. `tests/test_qwen4_gpu.py` has no skips,
-  and its route test and records need both Qwen4 files. Only the Flash-Next tests in `tests/test_kernels.py` skip.
-  Download the four files before the suite.
+  and its route test and records need both Qwen4 files. Only the Flash-Next tests in `tests/test_kernels.py` and
+  the `UD-IQ4_XS` program test in `tests/test_programs.py` skip. Download the three files before the suite.
 - **The records are per device:** captured on this `gfx1151` and checked to 0.02 in the logits.
 - **When records move:** on another GPU, or after a kernel change that sums in another order (prefill kernels taking
   32-row calls, which the records use), all of a model's records can move at once without a wrong token. Then:

@@ -4,8 +4,8 @@ Status: plan, 2026-12-10. Nothing in it is built yet. Sections 1–7 are the ana
 the steps (V0–V8), section 13 the decisions wanted.
 
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
-Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` gets no vision work.
-Whether it still needs to pass the replay proof is decision 1.
+Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
+27B: no vision work, no proofs, not deleted (decision 1, decided 2026-12-10).
 
 Sources:
 - the mmproj files' own headers, read on 2026-12-10;
@@ -240,9 +240,9 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 - **One dispatch** in `server/serve.py`, plus the `--mmproj` argument: if `--mmproj` is given, hand over to
   `ugollm.vision`. As for `--sessions`, the dispatch imports the package only when the flag is given, because
   imports can create tinygrad `ContextVar`s, which the key hashes.
-- **The proof at each step** (section 3.3 of HANDOFF.md), on the three files:
-  - without `--mmproj`, each replays main's request lines IDENTICALLY, loads main's saved sets and passes its
-    goldens;
+- **The proof at each step** (section 3.3 of HANDOFF.md):
+  - without `--mmproj`, each of the three files replays main's request lines IDENTICALLY, loads main's saved sets
+    and passes its goldens;
   - with `--mmproj`, a text-only agent replay is IDENTICAL to main's.
 
 **Footprint by step**: the files touched, the program keys they move, and which existing models run them.
@@ -251,7 +251,7 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 |---|---|---|---|
 | V0 | none (tools, `.ref` build) | none | — |
 | V1–V2 | none (`src/ugollm/vision`, tools, tests) | none (the vision set's own key) | — |
-| V3–V6 | `server/serve.py`: the argument and one dispatch | none (`serve.py` is not hashed) | all, so the replay proof on all three |
+| V3–V6 | `server/serve.py`: the argument and one dispatch | none (`serve.py` is not hashed) | all, so the replay proof on the three files |
 | V7 | none | none | — |
 | V8 | README, HANDOFF.md, site | none | — |
 
@@ -485,6 +485,8 @@ Attention adds 124,416·N² FLOP for N patches.
 1. **Flash-Next `UD-IQ4_XS`.** The focus is now three files. Does `UD-IQ4_XS` still have to pass the replay proof
    at each step, as rule 8 of AGENTS.md says today? Or does it take the 27B's status: no work, no proofs, not
    deleted?
+   **Decided on 2026-12-10: it takes the 27B's status.** No vision work, no proofs, not deleted. AGENTS.md rule 8
+   and HANDOFF.md section 1 say so.
 2. **Positions.** The frame shift (b, recommended, section 9.5) or rotary positions apart from slots in every
    program (a, section 6).
 3. **Image token bounds.** The model's own processor's 64 to 16,384 (Gufo's; rule 8 points here) or llama.cpp's
