@@ -7,6 +7,7 @@ Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
 27B: no vision work, no proofs, not deleted (decision 1, decided 2026-12-10). Positions use the frame shift of
 section 9.5 (decision 2), and images become 64 to 16,384 tokens each (decision 3), both decided 2026-12-10.
+Images arrive as `data:` URLs only (decision 4, decided 2026-12-11).
 
 Sources:
 - the mmproj files' own headers, read on 2026-12-10;
@@ -263,7 +264,8 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 
 ### 9.1 Request path
 
-1. **Messages:** an OpenAI chat request carries `image_url` parts, given as `data:` URLs by default (decision 4).
+1. **Messages:** an OpenAI chat request carries `image_url` parts, given as `data:` URLs (decision 4: the server
+   never fetches a remote URL).
    The vision layer takes the images out in order, decodes them (Pillow, PNG and JPEG) and preprocesses them.
 2. **Render:** the model's template renders the messages as today. Each image part becomes one `<|image_pad|>`.
 3. **Expand:** each `<|image_pad|>` becomes n tokens. The engine sees them as identity ids (section 9.6). The
@@ -413,13 +415,14 @@ MTP. At 100,000 cached tokens that is about 0.6 GB read and written (inferred: a
 
 ### 9.7 API and templates
 
-- **Image parts:** `image_url` in user messages, as `data:image/png` or `data:image/jpeg` URLs. Remote URLs per
-  decision 4.
+- **Image parts:** `image_url` in user messages, as `data:image/png` or `data:image/jpeg` URLs only (decision 4).
+  The server makes no outgoing requests.
 - **Several images per message and per conversation** are in scope. Video is not (decision 5).
 - **`add_vision_id`** ("Picture 1:") is passed through to Flash-Next's template, which supports it. Qwen4's
   encoder has no such option, and none is added.
 - **Errors:** each of these returns a 400 that says what is wrong:
   - an image that cannot be decoded;
+  - an `image_url` that is not a `data:` URL, an `http(s)` link included;
   - an image in a system message (Flash-Next's template refuses it; Qwen4's is made to match);
   - a count of placeholders that does not match the images;
   - an image whose scratch does not fit.
@@ -503,6 +506,7 @@ Attention adds 124,416·N² FLOP for N patches.
    configuration, and the reference capture passes them to llama-server.
 4. **Image sources.** `data:` URLs only (recommended: the server makes no outgoing requests), or `http(s)` URLs
    fetched by the server as well.
+   **Decided on 2026-12-11: `data:` URLs only.** Any other URL gets a 400 that says so (section 9.7).
 5. **Video.** Out of this phase (recommended), or planned after V8.
 6. **Which mmproj file.** BF16 (the converted original, Gufo's default) recommended. F16 and, for Qwen4, F32 are
    accepted too.
