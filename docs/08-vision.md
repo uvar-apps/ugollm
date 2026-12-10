@@ -6,7 +6,7 @@ the steps (V0–V8), section 13 the decisions wanted.
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
 27B: no vision work, no proofs, not deleted (decision 1, decided 2026-12-10). Positions use the frame shift of
-section 9.5 (decision 2, decided 2026-12-10).
+section 9.5 (decision 2), and images become 64 to 16,384 tokens each (decision 3), both decided 2026-12-10.
 
 Sources:
 - the mmproj files' own headers, read on 2026-12-10;
@@ -86,8 +86,10 @@ There is no `pre_ln`.
 **Preprocessing** (`tools/mtmd/mtmd-image.cpp`, `mtmd-model.cpp:656–680`):
 - **Target size:** each side is rounded to a multiple of 32, with Python's rounding, keeping the aspect ratio.
 - **Token bounds:** the size is then scaled into a token range. llama.cpp's default is 8 to 4,096 tokens per
-  image (`set_limit_image_tokens(8, 4096)`), set by `--image-min-tokens` and `--image-max-tokens`. The model's own
-  processor, as Gufo documents it, allows 64 to 16,384 (decision 3).
+  image (`set_limit_image_tokens(8, 4096)`, `mtmd-model.cpp:672`), set by `--image-min-tokens` and
+  `--image-max-tokens`, which llama-server passes on (`tools/server/server-context.cpp:1287`). An mmproj file can
+  carry its own limits (`clip.vision.image_min_pixels`, `image_max_pixels`); these files carry none. The model's
+  own processor, as Gufo documents it, allows 64 to 16,384. ugollm uses 64 to 16,384 (decision 3).
 - **Resize:** bicubic, a port of Pillow's resampling (`mtmd-image.cpp:201`), with no padding.
 - **Normalisation:** to `(x/255 − 0.5)/0.5`.
 
@@ -274,7 +276,7 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 ### 9.2 Preprocessing
 
 - **Size:** llama.cpp's `calc_size_preserved_ratio` with rounding half to even, factor 32, and the token bounds of
-  decision 3.
+  decision 3: 64 to 16,384 tokens per image, so up to about 4096×4096 pixels at full detail.
 - **Resize:** Pillow's bicubic, which llama.cpp's resize ports (`mtmd-image.cpp:201`). V2 checks that the pixels
   agree.
 - **Patches:** cut into 16×16×3 patches in the merge order of section 3, as a float array of (patches, 768).
@@ -296,8 +298,9 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 - **Shapes:** one program set over a symbolic patch count, padded to a multiple of 64, with masks, not one program
   per image size.
 - **Attention:** full and non-causal, with head 72, 16 heads and no grouping.
-  - 16,384 patches would need a score matrix of 16 × 16,384² values per layer (17 GB in float32), so it must
-    never be materialised whole.
+  - The largest image, 16,384 tokens, has 65,536 patches. Its score matrix would hold 16 × 65,536² values per
+    layer (275 GB in float32), and even 4,096 tokens' 16,384 patches would need 17 GB. So it is never
+    materialised whole.
   - The first version loops over query tiles sized by the work (a tile's scores within a fixed fraction of free
     memory).
   - A flash-style kernel follows in V7 if V1's numbers call for it.
@@ -455,13 +458,14 @@ Attention adds 124,416·N² FLOP for N patches.
 - **The language model's prefill of the image tokens comes on top.** It runs at today's rates. The README's agent
   replay (2026-12-10, each step's new part of 1.3k to 4.8k tokens) gives Qwen4 `UD-Q4_K_XL` 2,135 tok/s,
   `UD-Q8_K_XL` 1,900 and Flash-Next `UD-Q4_K_XL` 1,122. So 1,024 image tokens take about 0.5 s on Qwen4 and 0.9 s
-  on Flash-Next.
+  on Flash-Next. The largest image, 16,384 tokens, would take about 8 s on Qwen4 `UD-Q4_K_XL` and 15 s on
+  Flash-Next at those rates, on top of its encoding.
 
 ## 11. Plan
 
 | Step | Work | Done when |
 |---|---|---|
-| V0. Reference and probes | No serving code. (1) **Reference capture:** llama-server (CPU) with `--mmproj` on each of the three files. Top-8 log-probabilities and a 16-token greedy continuation, for 6 image prompts: synthetic aligned PNGs at 64, 256 and 1,024 tokens, one 4:3 image, one aligned crop of a real screenshot, and one prompt with two images. CPU time per image recorded. Stored as golden records under `tests/golden/vision/`. (2) **Encoder stages:** build `llama-mtmd-debug` in a separate build directory of `.ref` (the reference `llama-server` build is not reconfigured) and dump one image's stages. (3) **The frame-shift probe** of 9.5 (runs A and B, and 1, 8 and 64 rounds), on Qwen4 `UD-Q4_K_XL` and Flash-Next `UD-Q4_K_XL`, alone and with `--sessions 2 --batch-verify` and a second session decoding between B's shifted calls. (4) Confirm on Flash-Next that its table is a buffer the loaded programs read, as on Qwen4. (5) Read the original model's preprocessor configuration for the image token bounds (decision 3). | References stored for the three files. The probe's B equals A within a gate set from A's run-to-run spread, on both models, alone and in sessions, and the second session's request lines are unchanged. The rounding after 64 rounds is stated. Or the probe shows what else holds positions, and section 9.5 is revised before V1. |
+| V0. Reference and probes | No serving code. (1) **Reference capture:** llama-server (CPU) with `--mmproj`, `--image-min-tokens 64` and `--image-max-tokens 16384` on each of the three files. Top-8 log-probabilities and a 16-token greedy continuation, for 6 image prompts: synthetic aligned PNGs at 64, 256 and 1,024 tokens, one 4:3 image, one aligned crop of a real screenshot, and one prompt with two images. CPU time per image recorded. Stored as golden records under `tests/golden/vision/`. (2) **Encoder stages:** build `llama-mtmd-debug` in a separate build directory of `.ref` (the reference `llama-server` build is not reconfigured) and dump one image's stages. (3) **The frame-shift probe** of 9.5 (runs A and B, and 1, 8 and 64 rounds), on Qwen4 `UD-Q4_K_XL` and Flash-Next `UD-Q4_K_XL`, alone and with `--sessions 2 --batch-verify` and a second session decoding between B's shifted calls. (4) Confirm on Flash-Next that its table is a buffer the loaded programs read, as on Qwen4. (5) Read the original model's preprocessor configuration to confirm the bounds of decision 3 (64 to 16,384); a difference goes to the maintainer. | References stored for the three files. The probe's B equals A within a gate set from A's run-to-run spread, on both models, alone and in sessions, and the second session's request lines are unchanged. The rounding after 64 rounds is stated. Or the probe shows what else holds positions, and section 9.5 is revised before V1. |
 | V1. Encoder | `ugollm.vision`: GGUF loading, the encoder over a symbolic patch count, attention in query tiles, its program set. `tools/vision_reference.py` (numpy float64). Encode times at 256, 1,024, 4,096 and 16,384 tokens. | Every stage within a gate set from its measured error against float64. The reference itself agrees with llama.cpp's stage dumps. Times and memory per size in section 10, replacing the estimates. |
 | V2. Preprocessing and requests | Decoding, sizing, resize, patches, host tables. Image parts in messages, expansion of `<|image_pad|>`, identity ids, and the list of every place prompt ids reach (9.6). CPU tests. | Pixel-for-pixel agreement with llama.cpp's resize on unaligned images (or the gap measured and stated). No place indexes the vocabulary with a prompt id, or each one that does is handled. CPU suite green. Without `--mmproj`, nothing changes. |
 | V3. Qwen4, one session | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do). Proof of section 8 on the three files. Build time and disk of the vision set stated. |
@@ -495,6 +499,8 @@ Attention adds 124,416·N² FLOP for N patches.
    the results go to the maintainer before anything else is built: moving to (a) re-opens this decision.
 3. **Image token bounds.** The model's own processor's 64 to 16,384 (Gufo's; rule 8 points here) or llama.cpp's
    default 8 to 4,096. Whichever is chosen, the reference capture uses the same bounds.
+   **Decided on 2026-12-10: 64 to 16,384.** V0 confirms the bounds from the model's own preprocessor
+   configuration, and the reference capture passes them to llama-server.
 4. **Image sources.** `data:` URLs only (recommended: the server makes no outgoing requests), or `http(s)` URLs
    fetched by the server as well.
 5. **Video.** Out of this phase (recommended), or planned after V8.
