@@ -25,7 +25,9 @@ for one machine: AMD Strix Halo (Ryzen AI Max+ 395, Radeon 8060S, `gfx1151`, 128
 | Qwen4-35B-A3B (`qwen4exp`, half the width) | `UD-Q4_K_XL`, `UD-Q8_K_XL` | 1,048,576 | MTP block inside the file, 2 drafts, copied blocks, chains continued |
 
 All four files must keep working; a change that serves a model is not done until each of that model's files has
-started and passed its checks. Qwen3.8-27B (and its DFlash2 drafter) still serves, but is out of scope:
+started and passed its checks. Since 2026-12-10 new work targets three of them (Qwen4 `UD-Q4_K_XL` and `UD-Q8_K_XL`,
+Flash-Next `UD-Q4_K_XL`); whether `UD-IQ4_XS` still needs the proofs is docs/08's decision 1, and until it is
+answered it does. Qwen3.8-27B (and its DFlash2 drafter) still serves, but is out of scope:
 Qwen4-35B-A3B superseded it. Do no work on it and don't spend time proving it unchanged, but don't delete its code,
 records or baselines. Other quantizations (Q4_K_M, Q6_K, BF16 and so on) keep their kernels but get no new work.
 
@@ -470,8 +472,9 @@ Each is listed with where its details are.
 9. **PyPI** waits for tinygrad's next release (section 7).
 10. **The website's social preview image** (`site/img/og.png`) must be uploaded by hand: GitHub repository Settings,
     General, Social preview. There is no API for it.
-11. **Phase 5** (structured output, vision and so on) is not started. Ask the maintainer before starting a new
-    phase.
+11. **Vision** (images through the mmproj files) is planned in `docs/08-vision.md`, steps V0 to V8, with seven
+    decisions wanted; nothing is built. The maintainer asked for the plan on 2026-12-10. Structured output and
+    other new phases are not started: ask before starting one.
 
 ## 7. Decisions already made: don't re-propose these
 
@@ -518,6 +521,7 @@ Each is listed with where its details are.
 ## 9. Documents
 
 - **Current:** README.md (user documentation and current numbers); this file; AGENTS.md; `tools/site/README.md`.
+- **Plan:** docs/08 (vision): analysis, design, steps V0–V8 and the decisions wanted. Not built.
 - **Dated logs:** docs/04 (Flash-Next), docs/05 (Qwen4), docs/06 (Qwen4's own code) and docs/07 (concurrent
   requests).
   - Each step's section is dated, and later sections supersede earlier numbers.

@@ -55,6 +55,9 @@ one exists because breaking it cost hours, ruined measurements or broke the main
    - Report failures and skipped steps as such.
 8. **Scope:** Qwen3.8-Flash-Next (`UD-IQ4_XS`, `UD-Q4_K_XL`) and Qwen4-35B-A3B (`UD-Q4_K_XL`, `UD-Q8_K_XL`).
    - All four files must keep working, and a serving change is done only when each has passed its checks.
+   - Since 2026-12-10 new work (vision, `docs/08-vision.md`) targets three of them: Qwen4 `UD-Q4_K_XL` and
+     `UD-Q8_K_XL`, Flash-Next `UD-Q4_K_XL`. Whether `UD-IQ4_XS` still needs the proofs is asked (docs/08,
+     decision 1); until answered, it does.
    - Qwen3.8-27B is out of scope: no work on it, no proofs for it, and no deleting it.
    - No artificial limits: size buffers by the work, not the configured context, and serve models at their native
      context. A size-dependent fallback is a defect to remove, not a reason to propose a smaller setting.
