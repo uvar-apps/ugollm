@@ -32,7 +32,9 @@ tokens before the tail, which the model tolerates, and at this length the sparse
 whatever their keys. So each run also compares its state after the shifted part with A's: per family, the relative
 RMS difference of the rotated dimensions (the keys' first `rope_dim`, the block keys' first `rope_dim`) beside that
 of what is never rotated (the keys' other dimensions), which B computes from the same inputs at other
-positions. A right rotation keeps the two alike; a missed one puts the rotated dimensions near 1.
+positions. A right rotation keeps the two alike; a missed one puts the rotated dimensions near 1. The first
+attention block is compared exactly: only layers without positions come before it, so in B its never-rotated
+dimensions equal A's bit for bit and its rotated ones differ by the rotation's rounding alone, at every slot.
 
 The session is built as `ugollm serve MODEL --sessions N --batch-verify` builds its first one (one session, not
 regions: its caches are whole tensors), so it loads the saved base program set from DIR, a scratch copy of the
@@ -271,16 +273,26 @@ def main() -> int:
                 out[f"{name}.blockkeys"] = blk[:, :, : hi // int(b.indexer.idx.kpool)].float().numpy()
         return out
 
-    def state_compare(a: dict[str, Any], b: dict[str, Any]) -> dict[str, float]:
+    def state_compare(a: dict[str, Any], b: dict[str, Any]) -> tuple[dict[str, float], dict[str, list[float]]]:
         """B's state against A's, per family: the relative RMS difference of the rotated dimensions (keys' first
         `rope`, block keys' first `rope`) and of what is not rotated (the keys' other dimensions, the block keys'
-        other dimensions), which B computes from the same inputs at other positions: its rounding is
-        the scale a right rotation stays at, and a missed rotation is far above (a rotation by D moves the keys'
-        fast pairs by their whole size)."""
+        other dimensions), which B computes from the same inputs at other positions; the largest over the blocks,
+        and each block's (the second dict).
+
+        The first attention block gets an exact look: nothing before it reads the table (the layers before it hold
+        no positions), so in B its never-rotated dimensions must equal A's bit for bit, and its rotated ones differ
+        by the rotation's rounding alone, at every slot ("worst slot": the largest per-slot relative difference)."""
 
         def rel(x: Any, y: Any) -> float:
             x, y = x.astype(np.float32), y.astype(np.float32)
             return float(np.sqrt(np.mean((x - y) ** 2)) / max(np.sqrt(np.mean(x**2)), 1e-30))
+
+        def worst(x: Any, y: Any, axes: tuple[int, ...]) -> float:
+            """The largest relative difference of one slot (or block): the norm over `axes` of x - y over x's."""
+            x, y = x.astype(np.float32), y.astype(np.float32)
+            num = np.sqrt(np.sum((x - y) ** 2, axis=axes))
+            den = np.maximum(np.sqrt(np.sum(x**2, axis=axes)), 1e-30)
+            return float(np.max(num / den))
 
         fam: dict[str, list[float]] = {}
         for key in a:
@@ -292,7 +304,29 @@ def main() -> int:
             else:
                 fam.setdefault(f"{group} block keys rotated", []).append(rel(a[key][:, :rope], b[key][:, :rope]))
                 fam.setdefault(f"{group} block keys other", []).append(rel(a[key][:, rope:], b[key][:, rope:]))
-        return {f: max(v) for f, v in fam.items()}
+        out = {f: max(v) for f, v in fam.items()}
+        ka, kb = a["blk0.k"], b["blk0.k"]  # (batch, KV heads, slots, head dim)
+        out["first keys other max|d|"] = float(np.max(np.abs(ka[..., rope:].astype(np.float32) - kb[..., rope:])))
+        out["first keys rotated"] = fam["attn keys rotated"][0]
+        out["first keys rotated worst slot"] = worst(ka[..., :rope], kb[..., :rope], (0, 1, 3))
+        if "blk0.blockkeys" in a:  # (batch, key size, blocks)
+            ba, bb = a["blk0.blockkeys"], b["blk0.blockkeys"]
+            out["first block keys other max|d|"] = float(np.max(np.abs(ba[:, rope:] - bb[:, rope:])))
+            out["first block keys rotated"] = fam["attn block keys rotated"][0]
+            out["first block keys rotated worst block"] = worst(ba[:, :rope], bb[:, :rope], (0, 1))
+        return out, fam
+
+    def ratios(per_block: dict[str, list[float]]) -> str:
+        """Each family's rotated/unrotated ratio per block, where the unrotated dimensions differ at all (the first
+        block's are equal in B): the largest and the block it is in."""
+        parts = []
+        for group, kind in (("attn", "keys"), ("attn", "block keys"), ("mtp", "keys"), ("mtp", "block keys")):
+            rot, other = per_block.get(f"{group} {kind} rotated"), per_block.get(f"{group} {kind} other")
+            if rot and other:
+                r = [(x / y if y > 0 else 0.0) for x, y in zip(rot, other, strict=True)]
+                k = int(np.argmax(r))
+                parts.append(f"{group} {kind} ratio max {r[k]:.2f} (block {k} of {len(r)})")
+        return "per block: " + ", ".join(parts)
 
     def prompt_pass(splits: list[int], hooks: dict[str, Any]) -> Any:
         """The prompt in calls ending at `splits`, with hooks before and after call i ("pre0", "post0", ...).
@@ -425,16 +459,17 @@ def main() -> int:
         base, sbase, sa = (a1, spec1, state1) if splits == one else (a2, spec2, state2)
         got: dict[str, Any] = {}
         _, st = forced(splits, with_state(splits, hooks(), got), base)
-        sc = state_compare(sa, got)
+        sc, per_block = state_compare(sa, got)
         del got
         sp = spec_compare(sbase, speculative(splits, hooks()))
-        results["runs"][name] = st | {"mtp": sp, "state": sc}
+        results["runs"][name] = st | {"mtp": sp, "state": sc, "state_blocks": per_block}
         print(
             f"{name:<22} KL mean {st['kl_mean']:.3e} max {st['kl_max']:.3e} first16 {st['kl_first16']:.3e}  "
             f"|dNLL| {st['nll_diff_mean']:.3e}  argmax {st['argmax_agree']}  | MTP cycles same {sp['cycles_same']}, "
             f"drafts same {sp['drafts_same']}, sure diff {sp['sure_max_diff']:.3f}, accepted {sp['accepted']}"
         )
         print("    state vs A (relative RMS): " + ", ".join(f"{f} {v:.2e}" for f, v in sc.items()))
+        print("    " + ratios(per_block))
 
     def b_hooks(d: int, skip: str = "", rotate_back: bool = True) -> dict[str, Any]:
         kept: list[Any] = []
@@ -461,11 +496,12 @@ def main() -> int:
         return {"post0": go}
 
     record("A again", one, lambda: {})
-    sc = state_compare(state1, state2)  # the same prompt in other calls: how far other programs alone move things
+    sc, per_block = state_compare(state1, state2)  # the prompt in other calls: what other programs alone move
     _, st = forced(two, {}, a1)
-    results["runs"]["A in 3 calls vs 2"] = st | {"state": sc}
+    results["runs"]["A in 3 calls vs 2"] = st | {"state": sc, "state_blocks": per_block}
     print(f"{'A in 3 calls vs 2':<22} KL mean {st['kl_mean']:.3e} max {st['kl_max']:.3e}  argmax {st['argmax_agree']}")
     print("    state vs A (relative RMS): " + ", ".join(f"{f} {v:.2e}" for f, v in sc.items()))
+    print("    " + ratios(per_block))
     record("B D=0 (table writes)", one, lambda: b_hooks(0))
     for d in shifts:
         record(f"B D={d}", one, lambda d=d: b_hooks(d))
