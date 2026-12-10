@@ -359,6 +359,11 @@ Keep text at position = slot, always. When an image arrives at slot s, with D = 
 1. **Rotate the past.** Rotate the session's keys cached before the call starts forward by D.
    - This is the ordinary rotary by D, even where an earlier image is among those keys: adding D to every
      component adds D·θ to every pair's angle, whatever the components were.
+   - **With YaRN the table's rows carry its concentration scale** as well as the angle, so a key rotated with them
+     holds that scale once. The rotation must not apply it a second time: it takes each key back with its old row
+     and rotates it with its new one, dividing the old scale out (`tl_yarn.rerotated(x, old, new)`, already used
+     by `tl_yarn.Rotation` when a dynamic session changes its factor). A plain rotary with the rows of D would
+     scale every rotated key once more.
    - It covers every attention block's K cache (the 64 rotated dims; the cache is half), the MTP block's K cache,
      and the indexer's block keys (float32) for blocks that end before the call.
    - The indexer's raw keys are stored unrotated and need nothing.
