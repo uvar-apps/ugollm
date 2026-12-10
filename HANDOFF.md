@@ -476,9 +476,10 @@ Each is listed with where its details are.
 9. **PyPI** waits for tinygrad's next release (section 7).
 10. **The website's social preview image** (`site/img/og.png`) must be uploaded by hand: GitHub repository Settings,
     General, Social preview. There is no API for it.
-11. **Vision** (images through the mmproj files) is planned in `docs/08-vision.md`, steps V0 to V8, with seven
-    decisions wanted; nothing is built. The maintainer asked for the plan on 2026-12-10. Structured output and
-    other new phases are not started: ask before starting one.
+11. **Vision** (images through the mmproj files) is planned in `docs/08-vision.md`, steps V0 to V8. The maintainer
+    asked for the plan on 2026-12-10 and answered its seven decisions by 2026-12-11 (section 7 below). Nothing is
+    built; V0 starts when the maintainer says so. Structured output and other new phases are not started: ask
+    before starting one.
 
 ## 7. Decisions already made: don't re-propose these
 
@@ -505,6 +506,15 @@ Each is listed with where its details are.
 - **No CI on GitHub.** The one workflow (`pages.yml`) publishes the website, started by hand, and checks nothing.
 - **Free-threaded Python** is allowed only if measurements show the GIL limits host threads. Measure the
   single-threaded host cost first.
+- **Vision** (docs/08, section 13, decided 2026-12-10 and 11):
+  - image positions use the frame shift (section 9.5): the keys cached before an image are rotated, and no
+    existing program changes. If V0's probe fails, bring the results back before moving to separate positions;
+  - images take 64 to 16,384 tokens each, the model's own bounds;
+  - images come as `data:` URLs only; the server never fetches a URL;
+  - video is out of this phase;
+  - `mmproj-BF16.gguf` is the file served and tested;
+  - without `--mmproj`, image, video and audio parts get a 400 (a change to `server/app.py`, approved on its own);
+  - Flash-Next `UD-IQ4_XS` gets no vision work and no proofs, like the 27B.
 
 ## 8. Releases, the website and GitHub
 
@@ -525,7 +535,7 @@ Each is listed with where its details are.
 ## 9. Documents
 
 - **Current:** README.md (user documentation and current numbers); this file; AGENTS.md; `tools/site/README.md`.
-- **Plan:** docs/08 (vision): analysis, design, steps V0–V8 and the decisions wanted. Not built.
+- **Plan:** docs/08 (vision): analysis, design, steps V0–V8 and its decisions, all answered. Not built.
 - **Dated logs:** docs/04 (Flash-Next), docs/05 (Qwen4), docs/06 (Qwen4's own code) and docs/07 (concurrent
   requests).
   - Each step's section is dated, and later sections supersede earlier numbers.

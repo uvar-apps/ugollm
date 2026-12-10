@@ -1,14 +1,15 @@
 # Vision: images through the mmproj files
 
-Status: plan, 2026-12-10. Nothing in it is built yet. Sections 1–7 are the analysis, 8–9 the design, section 11
-the steps (V0–V8), section 13 the decisions wanted.
+Status: plan, 2026-12-10; all seven decisions of section 13 answered by 2026-12-11. Nothing in it is built yet.
+Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8), section 13 the decisions.
 
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
 27B: no vision work, no proofs, not deleted (decision 1, decided 2026-12-10). Positions use the frame shift of
 section 9.5 (decision 2), and images become 64 to 16,384 tokens each (decision 3), both decided 2026-12-10.
 Images arrive as `data:` URLs only (decision 4), video is out of this phase (decision 5), and the mmproj file
-served and tested is `mmproj-BF16.gguf` (decision 6), all decided 2026-12-11.
+served and tested is `mmproj-BF16.gguf` (decision 6), all decided 2026-12-11. A server without `--mmproj` refuses
+images with a 400 instead of dropping them (decision 7, approved 2026-12-11).
 
 Sources:
 - the mmproj files' own headers, read on 2026-12-10;
@@ -248,6 +249,13 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 - **One dispatch** in `server/serve.py`, plus the `--mmproj` argument: if `--mmproj` is given, hand over to
   `ugollm.vision`. As for `--sessions`, the dispatch imports the package only when the flag is given, because
   imports can create tinygrad `ContextVar`s, which the key hashes.
+- **A 400 for media without `--mmproj`** (decision 7). The chat endpoint in `server/app.py` refuses image, video
+  and audio parts before it renders the messages, unless the vision layer has installed its handler. The error says
+  the server was started without `--mmproj`. `/v1/chat/completions` is the only endpoint that takes content parts.
+  - Besides the dispatch, this is the one change to code every model runs. `app.py` is not hashed, so no program
+    key moves.
+  - It is a commit of its own in V2, proven by the replay on the three files. Text requests take the same path as
+    before.
 - **The proof at each step** (section 3.3 of HANDOFF.md):
   - without `--mmproj`, each of the three files replays main's request lines IDENTICALLY, loads main's saved sets
     and passes its goldens;
@@ -259,6 +267,7 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 |---|---|---|---|
 | V0 | none (tools, `.ref` build) | none | — |
 | V1–V2 | none (`src/ugollm/vision`, tools, tests) | none (the vision set's own key) | — |
+| V2, decision 7 | `server/app.py`: media parts refused without a handler | none (`app.py` is not hashed) | all, so the replay proof on the three files |
 | V3–V6 | `server/serve.py`: the argument and one dispatch | none (`serve.py` is not hashed) | all, so the replay proof on the three files |
 | V7 | none | none | — |
 | V8 | README, HANDOFF.md, site | none | — |
@@ -474,7 +483,7 @@ Attention adds 124,416·N² FLOP for N patches.
 |---|---|---|
 | V0. Reference and probes | No serving code. (1) **Reference capture:** llama-server (CPU) with `--mmproj`, `--image-min-tokens 64` and `--image-max-tokens 16384` on each of the three files. Top-8 log-probabilities and a 16-token greedy continuation, for 6 image prompts: synthetic aligned PNGs at 64, 256 and 1,024 tokens, one 4:3 image, one aligned crop of a real screenshot, and one prompt with two images. CPU time per image recorded. Stored as golden records under `tests/golden/vision/`. (2) **Encoder stages:** build `llama-mtmd-debug` in a separate build directory of `.ref` (the reference `llama-server` build is not reconfigured) and dump one image's stages. (3) **The frame-shift probe** of 9.5 (runs A and B, and 1, 8 and 64 rounds), on Qwen4 `UD-Q4_K_XL` and Flash-Next `UD-Q4_K_XL`, alone and with `--sessions 2 --batch-verify` and a second session decoding between B's shifted calls. (4) Confirm on Flash-Next that its table is a buffer the loaded programs read, as on Qwen4. (5) Read the original model's preprocessor configuration to confirm the bounds of decision 3 (64 to 16,384); a difference goes to the maintainer. | References stored for the three files. The probe's B equals A within a gate set from A's run-to-run spread, on both models, alone and in sessions, and the second session's request lines are unchanged. The rounding after 64 rounds is stated. Or the probe shows what else holds positions, and section 9.5 is revised before V1. |
 | V1. Encoder | `ugollm.vision`: GGUF loading, the encoder over a symbolic patch count, attention in query tiles, its program set. `tools/vision_reference.py` (numpy float64). Encode times at 256, 1,024, 4,096 and 16,384 tokens. | Every stage within a gate set from its measured error against float64. The reference itself agrees with llama.cpp's stage dumps. Times and memory per size in section 10, replacing the estimates. |
-| V2. Preprocessing and requests | Decoding, sizing, resize, patches, host tables. Image parts in messages, expansion of `<|image_pad|>`, identity ids, and the list of every place prompt ids reach (9.6). CPU tests. | Pixel-for-pixel agreement with llama.cpp's resize on unaligned images (or the gap measured and stated). No place indexes the vocabulary with a prompt id, or each one that does is handled. CPU suite green. Without `--mmproj`, nothing changes. |
+| V2. Preprocessing and requests | Decoding, sizing, resize, patches, host tables. Image parts in messages, expansion of `<|image_pad|>`, identity ids, and the list of every place prompt ids reach (9.6). In a commit of its own, the 400 for media parts without `--mmproj` (decision 7, section 8). CPU tests. | Pixel-for-pixel agreement with llama.cpp's resize on unaligned images (or the gap measured and stated). No place indexes the vocabulary with a prompt id, or each one that does is handled. CPU suite green. Without `--mmproj`, an image, video or audio part gets a 400 and text requests are unchanged: the replay on the three files is IDENTICAL to main's. |
 | V3. Qwen4, one session | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do). Proof of section 8 on the three files. Build time and disk of the vision set stated. |
 | V4. Flash-Next, one session | The same for Flash-Next `UD-Q4_K_XL`, copied, not shared, where it differs. | As V3, on Flash-Next. |
 | V5. Sessions | The vision runner on `--sessions N --batch-verify` for both models. Admission counts image tokens. | An image request beside text requests: the text requests' lines equal those of the same run without the image request, as far as the decision of 2026-12-07 (docs/07, 8) allows. The image request's output equals V3's and V4's alone within the gate. First start at the production session counts under `FLOOR_GIB`. |
@@ -493,7 +502,7 @@ Attention adds 124,416·N² FLOP for N patches.
 - **One session before sessions,** as in docs/07: the state, the frame and the program come first; batching adds
   only scheduling, since the image call runs alone anyway.
 
-## 13. Decisions wanted
+## 13. Decisions (all answered)
 
 1. **Flash-Next `UD-IQ4_XS`.** The focus is now three files. Does `UD-IQ4_XS` still have to pass the replay proof
    at each step, as rule 8 of AGENTS.md says today? Or does it take the 27B's status: no work, no proofs, not
@@ -520,6 +529,8 @@ Attention adds 124,416·N² FLOP for N patches.
    **Decided on 2026-12-11: BF16.** V0's references, V1's gates and every step's checks use `mmproj-BF16.gguf`.
 7. **Without `--mmproj`.** Today an image is dropped silently. Return a 400 instead? That changes code every
    working model runs, so it needs your approval on its own. It would be a separate commit with its own proof.
+   **Approved on 2026-12-11: return a 400.** Image, video and audio parts are refused in `server/app.py` (section
+   8), in a commit of its own in V2, proven by the replay on the three files.
 
 ## 14. Risks and open questions
 
