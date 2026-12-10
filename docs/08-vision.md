@@ -7,7 +7,8 @@ Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
 27B: no vision work, no proofs, not deleted (decision 1, decided 2026-12-10). Positions use the frame shift of
 section 9.5 (decision 2), and images become 64 to 16,384 tokens each (decision 3), both decided 2026-12-10.
-Images arrive as `data:` URLs only (decision 4, decided 2026-12-11).
+Images arrive as `data:` URLs only (decision 4), and video is out of this phase (decision 5), both decided
+2026-12-11.
 
 Sources:
 - the mmproj files' own headers, read on 2026-12-10;
@@ -417,7 +418,8 @@ MTP. At 100,000 cached tokens that is about 0.6 GB read and written (inferred: a
 
 - **Image parts:** `image_url` in user messages, as `data:image/png` or `data:image/jpeg` URLs only (decision 4).
   The server makes no outgoing requests.
-- **Several images per message and per conversation** are in scope. Video is not (decision 5).
+- **Several images per message and per conversation** are in scope. Video is not (decision 5): a video part gets
+  a 400 that says the server takes still images only.
 - **`add_vision_id`** ("Picture 1:") is passed through to Flash-Next's template, which supports it. Qwen4's
   encoder has no such option, and none is added.
 - **Errors:** each of these returns a 400 that says what is wrong:
@@ -508,6 +510,9 @@ Attention adds 124,416·N² FLOP for N patches.
    fetched by the server as well.
    **Decided on 2026-12-11: `data:` URLs only.** Any other URL gets a 400 that says so (section 9.7).
 5. **Video.** Out of this phase (recommended), or planned after V8.
+   **Decided on 2026-12-11: out of this phase.** Video can be planned once V0–V8 are done. It would then keep the
+   two patch kernels apart, which a still image sums at load (section 9.3), and give each frame its time
+   position.
 6. **Which mmproj file.** BF16 (the converted original, Gufo's default) recommended. F16 and, for Qwen4, F32 are
    accepted too.
 7. **Without `--mmproj`.** Today an image is dropped silently. Return a 400 instead? That changes code every
