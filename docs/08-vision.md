@@ -10,8 +10,8 @@ Whether it still needs to pass the replay proof is decision 1.
 Sources:
 - the mmproj files' own headers, read on 2026-12-10;
 - llama.cpp v1.1.1 in `.ref/v1.1.1`, the reference. The file and line numbers below are from that tree;
-- Gufo's documents on branch `gufo-org` (616aafff), read with `git show`. Gufo has served images on these models
-  since October.
+- Gufo's documents on branch `gufo-org` (616aafff), read with `git show`. Its Flash-Next and 27B documents
+  describe image support; only those were read.
 
 The FLOP and time estimates in section 10 are inferred, not measured. V1 measures them.
 
@@ -146,8 +146,9 @@ There is no `pre_ln`.
 - **Keys are cached after rotation:** the attention caches are half, the indexer's block keys float32
   (`tg/kernels/qsa.py:1092`). An indexer block's key is recomputed, from unrotated raw keys and the table row of
   its first member, by every call whose positions fall in that block (`update_block_keys`).
-- **Prefill is the only call that sees several new positions at once.** The sessions engine runs one session's
-  prefill call at a time and never mixes it with other sessions' rows (`sessions/engine.py`, docstring).
+- **Image tokens can only arrive in prefill calls.** Verify cycles also hold several new positions, but only
+  drafted text. The sessions engine runs one session's prefill call at a time and never mixes it with other
+  sessions' rows (`sessions/engine.py`, docstring).
 - **Prompt reuse compares token ids:** `runner.checkpoints.common_prefix`, and the sessions engine's `_choose`.
 - **The production configuration** (the user's llama-swap, docs/07): `--sessions 8 --batch-verify` on Qwen4,
   `--sessions 4 --batch-verify` on Flash-Next `UD-Q4_K_XL`. So vision has to work with sessions, not only alone.
@@ -218,8 +219,10 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 
   Gufo's BF16 encoder was 6–8% off FP32 (section 5). ugollm's encoder computes in float16 with float32
   accumulation and residual (section 9.3), which should be closer, but that is to be measured.
-- **The frame shift adds one half-precision rounding** to every key it rotates. Its effect is measured in V0
-  against an unshifted run and the run-to-run spread.
+- **The frame shift adds a half-precision rounding** to every key it rotates, each time it rotates it. Every
+  later image rotates all earlier keys again, and every cut rotates them back. So a conversation with many images
+  rounds its earliest keys many times. V0 measures the effect after 1, 8 and 64 rotations (there and back) against
+  an unshifted run and the run-to-run spread. If it grows with the count, that is the case for option (a).
 
 ## 8. Layout, switch and what stays untouched
 
@@ -318,33 +321,58 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 
 Keep text at position = slot, always. When an image arrives at slot s, with D = n − m:
 
-1. **Rotate the past.** Rotate the cached keys at slots 0 … s−1 of that session forward by D. In every section
-   this is the ordinary rotary by D, since those tokens' components are equal. This covers:
-   - every attention block's K cache (the 64 rotated dims; the cache is half);
-   - the MTP block's K cache;
-   - the indexer's block keys (float32) for blocks that end before slot s.
-
-   The indexer's raw keys are stored unrotated and need nothing.
+1. **Rotate the past.** Rotate the session's keys cached before the call starts forward by D.
+   - This is the ordinary rotary by D, even where an earlier image is among those keys: adding D to every
+     component adds D·θ to every pair's angle, whatever the components were.
+   - It covers every attention block's K cache (the 64 rotated dims; the cache is half), the MTP block's K cache,
+     and the indexer's block keys (float32) for blocks that end before the call.
+   - The indexer's raw keys are stored unrotated and need nothing.
+   - **Bounded by the session's slots.** It runs over the session's cached slots only, never over a whole tensor.
+     With `--sessions` the caches are backed on demand, and a kernel that touches an unbacked position faults the
+     GPU that drives the display (`sessions/regions.py`, header).
 2. **The image call's rows.** In the new frame the image's tokens have t = s + D, h = s + D + row and
    w = s + D + column. Their table rows are gathered column by column from the table's own rows (bit-exact values,
    with YaRN when on). The call's text rows before the image take the rows of slot + D.
 3. **Overwrite only for that call.**
-   - The rows for the call's slots, plus the 3 rows before it (the first members of the indexer block the call
-     straddles), are written into the table before the call.
+   - The rows for the call's slots, plus the up-to-3 rows before it that share its first indexer block, are written
+     into the table before the call.
    - The original rows are saved and written back after it.
    - Both writes are device copies on the call's queue, so they are ordered with it.
    - Other sessions never run during the call (section 4), so they never see these rows.
 4. **End the image call on an indexer block boundary** (a multiple of 4 slots): it takes the up-to-3 text tokens
    after the image (`<|vision_end|>` and what follows). No later call then recomputes a block whose first member
-   is an image token. The chat format always gives more than 3 tokens after an image. A raw prompt that ends sooner
-   is refused.
+   is an image token from a plain row. The chat format always gives more than 3 tokens after an image. A raw prompt
+   that ends sooner is refused.
 5. **Then everything is as today.** The text after the image sits at position = slot, in the existing table.
    Decode, verify, MTP, batched cycles and later text prefill all run the existing programs.
 
-**Bookkeeping per session:** a list of the images in its state, each with its slot and D.
-- **When a prompt reuses the state up to slot L** (prompt reuse, a restored checkpoint, a session taken over), the
-  keys at 0 … L−1 are rotated back by the sum of the D's of the images at L or beyond. The list is cut at L.
+**Bookkeeping per session:** a list of the images in its state, each with its first slot s, grid, D and identity.
+The current frame of every cached slot follows from it:
+- a text slot p sits at position p + the sum of the D's of the listed images that start after p;
+- image k's tokens sit at t = s_k + D_k + the sum of the D's of the listed images after it, with h and w offset by
+  row and column.
+
+The rules:
+- **Each image is rotated for once,** when it joins the list: the first call that writes its first token at that
+  slot. A call that holds tokens of an image already on the list never rotates. That covers an image larger than
+  one call, a turn that resumes from a checkpoint inside the image or in the 3 tokens after it, and a stretch the
+  runner runs again. Its rows are rebuilt from the list.
+- **Every call writes table rows from the list wherever a slot's frame row differs from the table's row:** image
+  tokens, and text before a listed image. This applies to the call's own slots and to the earlier slots of the
+  indexer block it starts in, since the call recomputes that block's key. A call over text after the last listed
+  image writes nothing, so decode and plain prefill are untouched. A stretch the runner runs again before a listed
+  image, or a block that straddles an image's start, gets its rows this way.
+- **When a prompt reuses the state only up to slot L** (prompt reuse, a restored checkpoint, a session taken over):
+  - the images whose first slot is at L or beyond leave the list;
+  - the keys at 0 … L−1 are rotated back by the sum of their D's.
+
+  An image that starts before L stays: the reused prefix holds its identity ids, so the new prompt has the same
+  image there.
 - **A session's state forgotten** clears its list.
+
+The checkpoints sit on a 256-slot grid, and one is taken just before each prompt's last prefill call
+(`tg/upstream.py`, `checkpoint_row` and `prefill_call`; `runner/checkpoints.py`, `plan`). For a 1,024-token image,
+a turn that re-sends it will often resume inside it. V6's gate covers that case.
 
 **Cost:** one pass over the session's cached K before each image, on 64 of the 256 dims of 11 or 12 blocks plus
 MTP. At 100,000 cached tokens that is about 0.6 GB read and written (inferred: about 3 ms at 200 GB/s).
@@ -355,9 +383,12 @@ MTP. At 100,000 cached tokens that is about 0.6 GB read and written (inferred: a
   before those calls and restored after). Then those keys are rotated back by −D, and the rest runs as today.
 - **What B tests:** its continuation's log-probabilities must equal A's within the half-precision rounding the
   rotation adds. If any rotated state were missed (a cache, the block keys, MTP), B would differ beyond that.
+- **Repeated rounds:** B is also run with 1, 8 and 64 rotations there and back before the continuation
+  (section 7).
 
-  V0 runs it on Qwen4 and Flash-Next, alone and with `--sessions`. The split falls at a slot that is not a
-  multiple of 4.
+  V0 runs it on Qwen4 and Flash-Next, alone and as production runs: `--sessions 2 --batch-verify`, with the other
+  session decoding between B's shifted calls. That session's request lines must equal those of the same run
+  without B's shifts. The split falls at a slot that is not a multiple of 4.
 
 ### 9.6 Prompt reuse, identity and caching
 
@@ -367,8 +398,8 @@ MTP. At 100,000 cached tokens that is about 0.6 GB read and written (inferred: a
   - The vision runner turns the ids back into 248056 for the session, and finds the image (its embeddings and
     grid) in the registry.
   - No shared engine file changes.
-  - V6 lists every place prompt ids reach (sampling penalties, logging), and checks that none indexes the
-    vocabulary with them.
+  - V2 lists every place prompt ids reach (sampling penalties, logging, metrics), and checks that none indexes
+    the vocabulary with them. Identity ids reach the engine with V3's first image request.
 - **Prefill slices.** The engine hands prompts out in slices (`prefill_slice`). The vision runner splits them at
   image boundaries and at the block rule of 9.5. If the runner's contract cannot take fewer tokens than it was
   handed, that is resolved in V5 (section 14).
@@ -416,9 +447,9 @@ Attention adds 124,416·N² FLOP for N patches.
 | 2048×2048 | 4,096 | 16,384 | 13.8 TFLOP | 33 TFLOP | ~47 TFLOP |
 | 4096×4096 | 16,384 | 65,536 | 55 TFLOP | 534 TFLOP | ~590 TFLOP |
 
-- **Peak:** gfx1151's float16 matrix peak is about 59 TFLOP/s (40 CUs × 512 FLOP/clock × 2.9 GHz).
-- **Encode time:** at 20 TFLOP/s sustained, a 1024×1024 image would encode in about 0.3 s, a 2048×2048 one in
-  about 2.4 s. The largest image is dominated by attention, about 30 s.
+- **Encode time:** at an assumed 20 TFLOP/s sustained, a 1024×1024 image would encode in about 0.3 s and a
+  2048×2048 one in about 2.4 s. The largest image is dominated by attention: about 30 s. The sustained rate is an
+  assumption, not a measurement; V1 measures it.
 - **The language model's prefill of the image tokens comes on top.** It runs at today's rates. The README's agent
   replay (2026-12-10, each step's new part of 1.3k to 4.8k tokens) gives Qwen4 `UD-Q4_K_XL` 2,135 tok/s,
   `UD-Q8_K_XL` 1,900 and Flash-Next `UD-Q4_K_XL` 1,122. So 1,024 image tokens take about 0.5 s on Qwen4 and 0.9 s
@@ -428,13 +459,13 @@ Attention adds 124,416·N² FLOP for N patches.
 
 | Step | Work | Done when |
 |---|---|---|
-| V0. Reference and probes | No serving code. (1) **Reference capture:** llama-server (CPU) with `--mmproj` on each of the three files. Top-8 log-probabilities and a 16-token greedy continuation, for 6 image prompts: synthetic aligned PNGs at 64, 256 and 1,024 tokens, one 4:3 image, one aligned crop of a real screenshot, and one prompt with two images. CPU time per image recorded. Stored as golden records under `tests/golden/vision/`. (2) **Encoder stages:** build `llama-mtmd-debug` in `.ref` and dump one image's stages. (3) **The frame-shift probe** of 9.5 (runs A and B), on Qwen4 `UD-Q4_K_XL` and Flash-Next `UD-Q4_K_XL`, alone and with `--sessions 2`. (4) Confirm on Flash-Next that its table is a buffer the loaded programs read, as on Qwen4. | References stored for the three files. The probe's B equals A within a gate set from A's run-to-run spread, on both models, alone and in sessions; or the probe shows what else holds positions, and section 9.5 is revised before V1. |
+| V0. Reference and probes | No serving code. (1) **Reference capture:** llama-server (CPU) with `--mmproj` on each of the three files. Top-8 log-probabilities and a 16-token greedy continuation, for 6 image prompts: synthetic aligned PNGs at 64, 256 and 1,024 tokens, one 4:3 image, one aligned crop of a real screenshot, and one prompt with two images. CPU time per image recorded. Stored as golden records under `tests/golden/vision/`. (2) **Encoder stages:** build `llama-mtmd-debug` in a separate build directory of `.ref` (the reference `llama-server` build is not reconfigured) and dump one image's stages. (3) **The frame-shift probe** of 9.5 (runs A and B, and 1, 8 and 64 rounds), on Qwen4 `UD-Q4_K_XL` and Flash-Next `UD-Q4_K_XL`, alone and with `--sessions 2 --batch-verify` and a second session decoding between B's shifted calls. (4) Confirm on Flash-Next that its table is a buffer the loaded programs read, as on Qwen4. (5) Read the original model's preprocessor configuration for the image token bounds (decision 3). | References stored for the three files. The probe's B equals A within a gate set from A's run-to-run spread, on both models, alone and in sessions, and the second session's request lines are unchanged. The rounding after 64 rounds is stated. Or the probe shows what else holds positions, and section 9.5 is revised before V1. |
 | V1. Encoder | `ugollm.vision`: GGUF loading, the encoder over a symbolic patch count, attention in query tiles, its program set. `tools/vision_reference.py` (numpy float64). Encode times at 256, 1,024, 4,096 and 16,384 tokens. | Every stage within a gate set from its measured error against float64. The reference itself agrees with llama.cpp's stage dumps. Times and memory per size in section 10, replacing the estimates. |
-| V2. Preprocessing and requests | Decoding, sizing, resize, patches, host tables. Image parts in messages, expansion of `<|image_pad|>`, identity ids. CPU tests. | Pixel-for-pixel agreement with llama.cpp's resize on unaligned images (or the gap measured and stated). CPU suite green. Without `--mmproj`, nothing changes. |
+| V2. Preprocessing and requests | Decoding, sizing, resize, patches, host tables. Image parts in messages, expansion of `<|image_pad|>`, identity ids, and the list of every place prompt ids reach (9.6). CPU tests. | Pixel-for-pixel agreement with llama.cpp's resize on unaligned images (or the gap measured and stated). No place indexes the vocabulary with a prompt id, or each one that does is handled. CPU suite green. Without `--mmproj`, nothing changes. |
 | V3. Qwen4, one session | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do). Proof of section 8 on the three files. Build time and disk of the vision set stated. |
 | V4. Flash-Next, one session | The same for Flash-Next `UD-Q4_K_XL`, copied, not shared, where it differs. | As V3, on Flash-Next. |
 | V5. Sessions | The vision runner on `--sessions N --batch-verify` for both models. Admission counts image tokens. | An image request beside text requests: the text requests' lines equal those of the same run without the image request, as far as the decision of 2026-12-07 (docs/07, 8) allows. The image request's output equals V3's and V4's alone within the gate. First start at the production session counts under `FLOOR_GIB`. |
-| V6. Reuse | Identity ids through the engine, rotation back on reuse, a session taken over, checkpoints. | A second turn after an image runs only its new tokens. An edit before an image gives the same output as a cold run of the edited prompt, within the gate. A different image of the same size is never reused. |
+| V6. Reuse | Identity ids through the engine, rotation back on reuse, a session taken over, checkpoints. | A second turn after an image runs only its new tokens. A turn that resumes from a checkpoint inside an image, or in the 3 tokens after it, gives the same output as a cold run, within the gate, with no second rotation. An edit before an image gives the same output as a cold run of the edited prompt, within the gate. A different image of the same size is never reused. |
 | V7. Speed | Flash-style encoder attention if V1 calls for it. Embedding cache. Gufo's numbers on the same images, if a Gufo build is at hand. | Per-request medians stated beside totals, with dates and sources (rule 7). |
 | V8. Documents | README section, HANDOFF.md, website. | README covers `--mmproj` before any tag or push. |
 
@@ -469,6 +500,11 @@ Attention adds 124,416·N² FLOP for N patches.
 ## 14. Risks and open questions
 
 - **The frame shift is new.** If V0 finds another place that holds positions, the design moves towards (a).
+- **Rounding that accumulates.** Keys are rounded again at every rotation, and a long conversation with many
+  images rotates its earliest keys many times (section 7). If V0's 64-round run drifts beyond the gate, the design
+  moves towards (a).
+- **Positions backed on demand.** With `--sessions`, the rotation and the table writes must stay within the
+  session's backed slots (9.5, step 1).
 - **Text rows in the embedding program** might round differently from the base program. That would only matter
   for calls that hold both text and image rows, and it is measured in V3.
 - **The engine's prefill slices:** whether the runner can take fewer tokens than handed (9.6). If not, the vision
