@@ -509,8 +509,9 @@ Qwen4-35B-A3B in a run of its own: its kernels at full prefill size, its records
 `UD-Q4_K_XL`, through every program the server builds at 1M positions, reaches its copies and never the originals
 (`tools/qwen4_route_check.py`, which takes the other file as an argument); it needs both Qwen4 files.
 
-The GPU runs together take about 2 h 20 min, and the second fails on Qwen3.8-27B's records where its files are
-missing (`-k "not qwen3.8-27b"` leaves them out). On this machine CPU and GPU share one memory pool, so every
+The GPU runs together take about 2 h 20 min, and the second fails on the records of Qwen3.8-27B and Flash-Next
+`UD-IQ4_XS` where their files are missing (`-k "not qwen3.8-27b and not iq4_xs"` leaves them out); both are out of
+scope since 2026-12-10. On this machine CPU and GPU share one memory pool, so every
 test, check, build and server runs alone, through `tools/guard.sh LOG -- command`. See
 [AGENTS.md](AGENTS.md) and [HANDOFF.md](HANDOFF.md), section 3.
 
