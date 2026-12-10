@@ -7,8 +7,8 @@ Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
 27B: no vision work, no proofs, not deleted (decision 1, decided 2026-12-10). Positions use the frame shift of
 section 9.5 (decision 2), and images become 64 to 16,384 tokens each (decision 3), both decided 2026-12-10.
-Images arrive as `data:` URLs only (decision 4), and video is out of this phase (decision 5), both decided
-2026-12-11.
+Images arrive as `data:` URLs only (decision 4), video is out of this phase (decision 5), and the mmproj file
+served and tested is `mmproj-BF16.gguf` (decision 6), all decided 2026-12-11.
 
 Sources:
 - the mmproj files' own headers, read on 2026-12-10;
@@ -233,7 +233,9 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 ## 8. Layout, switch and what stays untouched
 
 - **The switch:** `ugollm serve MODEL --mmproj PATH`, opt-in, never auto-discovered. Auto-discovery would change
-  what an existing server loads and builds (rule 3).
+  what an existing server loads and builds (rule 3). The file served and tested is each model's
+  `mmproj-BF16.gguf` (decision 6). The F16 and F32 files load too, but the references and gates are measured on
+  BF16 only.
 - **New code** lives in a new package `src/ugollm/vision`, outside `src/ugollm/tg` and `src/ugollm/qwen4`, so no
   existing program key moves (rule 4). Its own program directory is `<base>/vision`, keyed by its own sources plus
   the base key, as the batched sets in `verify/` are. `KEPT = 4` then never evicts a text set.
@@ -515,6 +517,7 @@ Attention adds 124,416·N² FLOP for N patches.
    position.
 6. **Which mmproj file.** BF16 (the converted original, Gufo's default) recommended. F16 and, for Qwen4, F32 are
    accepted too.
+   **Decided on 2026-12-11: BF16.** V0's references, V1's gates and every step's checks use `mmproj-BF16.gguf`.
 7. **Without `--mmproj`.** Today an image is dropped silently. Return a 400 instead? That changes code every
    working model runs, so it needs your approval on its own. It would be a separate commit with its own proof.
 
