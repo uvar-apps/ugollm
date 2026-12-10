@@ -561,8 +561,8 @@ Attention adds 124,416·N² FLOP for N patches.
   keys and the MTP keys are the only ones, all three rotated, and its state check gates V3 and V4.
 - **Rounding that accumulates.** Keys are rounded again at every rotation, and a long conversation with many
   images rotates its earliest keys many times (section 7). If V0's 64-round run drifts beyond the gate, the
-  results go to the maintainer with option (a) as the alternative (decision 2). It did not: 64 rounds leave 5e-4
-  relative RMS on the keys, about 4× one round, far below the spread of running a prompt in other calls (15.1).
+  results go to the maintainer with option (a) as the alternative (decision 2). It did not: 64 rounds leave 3.6e-4
+  relative RMS on the keys (under 3× one round) and 0.9% at the worst slot (15.1).
 - **Positions backed on demand.** With `--sessions`, the rotation and the table writes must stay within the
   session's backed slots (9.5, step 1).
 - **Text rows in the embedding program** might round differently from the base program. That would only matter
@@ -584,100 +584,100 @@ Nothing in V0 calls for revising section 9.5 before V1.
 
 ### 15.1 The frame-shift probe (V0, items 3 and 4)
 
-`tools/vision_shift_probe.py`, run on 2026-12-11 through the guard on scratch copies of the saved program sets
-(loaded, nothing rebuilt), with production's constants (`CHUNK`, `DRAFTS`, `COPY`, `EXTEND`, `JITBEAM=2`):
+`tools/vision_shift_probe.py`, run on 2026-12-11. Each run went through the guard, on scratch copies of the saved
+program sets (loaded, nothing rebuilt), with production's constants (`CHUNK`, `DRAFTS`, `COPY`, `EXTEND`,
+`JITBEAM=2`). The numbers below are from the committed probe's last runs. YaRN was off (native context), so the
+YaRN bullet of section 9.5 is design, not yet measured.
 
-- **The prompt:** 11,445 tokens on Qwen4 `UD-Q4_K_XL` and 11,444 on Flash-Next `UD-Q4_K_XL`, from this
-  repository's documents, with a question about their first rule, rendered with each model's own template.
-- **The shifted part:** slots 0 to 11,430. It ends off the 4-slot grid, 13 tokens before the prompt's end.
-- **V2, an image mid-block:** the first part ends at 9,430, and the second part starts there, off the grid, with its
-  block's earlier rows in the frame.
+- **The prompt:** about 11,440 tokens of this repository's documents, with a question about their first rule,
+  rendered with each model's own template.
+- **The shifted part:** from slot 0 to 13 tokens before the prompt's end. It ends off the 4-slot grid.
+- **V2, an image mid-block:** the first part ends 2,001 tokens earlier. The second part starts there, off the grid,
+  with its block's earlier rows in the frame.
 - **The readout:**
   - 128 positions: after the prompt, then after each token of A's greedy reply, fed in every run;
-  - the state after the shifted part: each block's cached keys and block keys, and the MTP block's.
+  - the state after the shifted part: each attention block's cached keys and block keys, and the MTP block's.
 
 **The tables (item 4).** Each model has one table buffer for all its attention blocks, the MTP block's included:
-- Qwen4: 1,050,623 × 64 for 11 blocks;
-- Flash-Next: 264,191 × 64 for 13 blocks.
+- Qwen4: 1,050,623 × 64, for 11 blocks;
+- Flash-Next: 264,191 × 64, for 13 blocks.
 
-On Qwen4 it is also the session's own `_rope`. B's result shows that the loaded programs read it on both models:
-had they read rows of their own, B's keys rotated back by −D would be off by D, like the "no rotation" control
-below.
+On Qwen4 it is also the session's own `_rope`. B's result below shows that the loaded programs read it on both
+models: had they read rows of their own, B's keys rotated back by −D would be off by D.
 
-**The state check decides; the output barely can.**
-- A whole context shifted by D reads to the model like a gap of D tokens before the last ones, which it tolerates.
-- At 11k tokens the sparse attention keeps most blocks whatever their keys.
-- Any perturbation, even one rounding of the keys, moves the KL to the level of running the same prompt in other
-  calls, through the expert routing.
+**The criterion, changed from the plan.** Section 11 asked that "B equals A within a gate set from A's run-to-run
+spread". That spread is zero: A run twice in one process is bit-identical. Yet B's output differs from A's by a KL
+of 1e-3 to 1e-2, the same as A run in other calls, and that KL varied up to tenfold from one process to the next.
+The output also barely sees a missed rotation:
+- a whole context shifted by D reads to the model like a gap of D tokens, which it tolerates;
+- at 11k tokens the sparse attention keeps most blocks whatever their keys.
 
-So each run compares its state with A's, per family. It sets the relative RMS difference of the rotated
-dimensions (the keys' first 64, the block keys' first 64) beside that of the dimensions never rotated, which B
-computes from the same inputs at other positions. A right rotation keeps the two alike. A missed one puts the
-rotated dimensions near 1.
+So the gate is the state after the shifted part, compared with A's, in two parts.
 
-Relative RMS against A, the largest over the blocks, rotated / not rotated:
+**1. The first attention block: exact.** Only position-free layers come before it. So with the same calls, B's
+inputs to it are A's bit for bit, and only the rotation's rounding may differ:
+
+| Run (first attention block) | Never-rotated key dims, max abs diff | Rotated key dims, relative RMS / worst slot | Block keys, relative RMS / worst block |
+|---|---|---|---|
+| Qwen4: B, D = 992 | **0** | 3.5e-4 / 5.2e-4 | 6.5e-8 / 1.4e-7 |
+| Qwen4: V2, D = 992 | **0** | 1.9e-4 / 5.0e-4 | 9.0e-8 / 1.7e-7 |
+| Qwen4: B, D = 16,256 | **0** | 3.5e-4 / 5.7e-4 | 6.6e-8 / 1.2e-7 |
+| Qwen4: V2, D = 16,256 | **0** | 1.9e-4 / 4.9e-4 | 9.0e-8 / 1.7e-7 |
+| Qwen4: keys not rotated | 0 | **1.07 / 1.29** | 6.5e-8 / 1.4e-7 |
+| Qwen4: block keys not rotated | 0 | 3.5e-4 / 5.2e-4 | **0.86 / 1.2** |
+| Qwen4: A in other calls (3 instead of 2) | 0.39 | 1.3e-3 / 6.3e-2 | 1.1e-3 / 2.0e-2 |
+| Flash-Next: B, D = 992 | **0** | 3.5e-4 / 5.2e-4 | 6.6e-8 / 1.1e-7 |
+| Flash-Next: V2, D = 992 | **0** | 1.9e-4 / 5.1e-4 | 8.9e-8 / 1.5e-7 |
+| Flash-Next: B, D = 16,256 | **0** | 3.5e-4 / 5.4e-4 | 6.6e-8 / 1.0e-7 |
+| Flash-Next: V2, D = 16,256 | **0** | 1.9e-4 / 4.8e-4 | 8.9e-8 / 1.6e-7 |
+| Flash-Next: keys not rotated | 0 | **1.07 / 1.24** | 6.6e-8 / 1.1e-7 |
+| Flash-Next: block keys not rotated | 0 | 3.5e-4 / 5.4e-4 | **0.95 / 1.2** |
+| Flash-Next: A in other calls | 0.20 | 6.5e-4 / 2.4e-2 | 5.9e-4 / 8.8e-3 |
+
+- **Every slot is at rounding level,** including those around V2's mid-block start: half precision's step is
+  2⁻¹¹ ≈ 4.9e-4 relative, and the block keys are float32.
+- **A missed family is near 1.** A whole-range RMS cannot hide an error confined to a few slots here, since the worst
+  slot is reported.
+- **A in other calls** is not exact even in the first block: other call lengths compute the earlier layers in other
+  chunks.
+
+**2. The deeper blocks and MTP: alike.** After the first block, B's inputs differ from A's by rounding. Rounding
+moves an expert choice here and there, and a token routed differently has different keys. So each block's rotated
+and never-rotated dimensions are compared as a ratio of their relative RMS differences from A. That ratio is the
+largest over the blocks after the first:
 
 | Run | Keys | Block keys | MTP keys |
 |---|---|---|---|
-| Qwen4: A in other calls (3 instead of 2) | 0.082 / 0.071 | 0.049 / 0.036 | 0.066 / 0.060 |
-| Qwen4: B, D = 992 | 0.153 / 0.135 | 0.083 / 0.069 | 0.120 / 0.106 |
-| Qwen4: V2, D = 992 | 0.060 / 0.053 | 0.033 / 0.027 | 0.047 / 0.042 |
-| Qwen4: B, D = 16,256 | 0.165 / 0.145 | 0.095 / 0.074 | 0.133 / 0.118 |
-| Qwen4: V2, D = 16,256 | 0.060 / 0.053 | 0.034 / 0.028 | 0.052 / 0.046 |
-| Qwen4: B, D = 992, keys not rotated | **1.07** / 0.135 | 0.083 / 0.069 | 0.120 / 0.106 |
-| Qwen4: B, D = 992, block keys not rotated | 0.153 / 0.135 | **1.17** / 0.069 | 0.120 / 0.106 |
-| Qwen4: B, D = 992, MTP keys not rotated | 0.153 / 0.135 | 0.083 / 0.069 | **0.45** / 0.106 |
-| Flash-Next: A in other calls | 0.041 / 0.043 | 0.029 / 0.026 | 0.026 / 0.0043 |
-| Flash-Next: B, D = 992 | 0.082 / 0.093 | 0.063 / 0.057 | 0.054 / 0.0094 |
-| Flash-Next: V2, D = 992 | 0.026 / 0.029 | 0.019 / 0.017 | 0.018 / 0.0029 |
-| Flash-Next: B, D = 16,256 | 0.085 / 0.095 | 0.065 / 0.059 | 0.057 / 0.0097 |
-| Flash-Next: V2, D = 16,256 | 0.027 / 0.029 | 0.018 / 0.017 | 0.018 / 0.0029 |
-| Flash-Next: B, D = 992, keys not rotated | **1.07** / 0.093 | 0.063 / 0.057 | 0.054 / 0.0094 |
-| Flash-Next: B, D = 992, block keys not rotated | 0.082 / 0.093 | **0.95** / 0.057 | 0.054 / 0.0094 |
-| Flash-Next: B, D = 992, MTP keys not rotated | 0.082 / 0.093 | 0.063 / 0.057 | **0.59** / 0.0094 |
+| Qwen4: A in other calls | 1.27 | 1.47 | 1.09 |
+| Qwen4: B and V2, both D | 1.25–1.27 | 1.40–1.49 | 1.10–1.13 |
+| Qwen4: the family not rotated | **233** | **357** | **4.3** |
+| Flash-Next: A in other calls | 1.01 | 1.23 | 6.1 |
+| Flash-Next: B and V2, both D | 1.01–1.04 | 1.24–1.25 | 5.8–6.4 |
+| Flash-Next: the family not rotated | **477** | **730** | **62** |
 
-Reading the table:
-- **The differences themselves** (0.03 to 0.17) are not rounding. Running the same prompt in other calls gives the
-  same size. Rounding moves an expert choice here and there, and a token routed differently has different keys.
-- **The ratio of the two columns** is what a missed rotation changes:
-  - B's ratios stay within about 1.1× of A-in-other-calls' (Flash-Next's MTP keys are about 6 in both runs);
-  - each control that leaves one family unrotated raises that family's ratio 4× to 60×.
-  - Every place that holds positions is covered: the attention keys, the block keys, the MTP keys. The raw keys
-    of the sparse attention need nothing.
-- **A again** in the same process is bit-identical, and **B with D = 0** (the table writes alone) too, on both
-  models.
+- The places that hold positions are the attention keys, the block keys and the MTP keys. All three are rotated.
+- The raw keys of the sparse attention need nothing.
+- Flash-Next's MTP keys differ more in their rotated dimensions in every run, A's own included.
+
+**Controls:** A run again, and B with D = 0 (the table writes alone), are bit-identical to A on both models.
 
 **Rounding that accumulates** (section 7). On A's own state, the keys were rotated by +992 and back n times
-between the calls:
+between the calls. First attention block, relative RMS / worst slot:
 
 | | 1 round | 8 rounds | 64 rounds |
 |---|---|---|---|
-| Qwen4 keys (half) | 1.3e-4 | 1.8e-4 | 5.0e-4 |
-| Qwen4 block keys (float32) | 9.4e-8 | 7.0e-7 | 5.2e-6 |
-| Qwen4 MTP keys | 6.3e-5 | 1.3e-4 | 5.2e-4 |
-| Flash-Next keys | 1.3e-4 | 1.8e-4 | 5.8e-4 |
-| Flash-Next block keys | 9.4e-8 | 7.1e-7 | 5.3e-6 |
-| Flash-Next MTP keys | 7.7e-5 | 1.2e-4 | 4.3e-4 |
+| Qwen4 keys (half) | 1.3e-4 / 3.1e-4 | 1.8e-4 / 1.2e-3 | 3.6e-4 / 9.1e-3 |
+| Qwen4 block keys (float32) | 9.4e-8 / 1.7e-7 | 6.5e-7 / 1.2e-6 | 4.5e-6 / 8.9e-6 |
+| Flash-Next keys | 1.3e-4 / 2.8e-4 | 1.8e-4 / 1.1e-3 | 3.4e-4 / 6.8e-3 |
+| Flash-Next block keys | 9.4e-8 / 1.5e-7 | 6.5e-7 / 1.2e-6 | 4.4e-6 / 9.2e-6 |
 
-- It grows more slowly than the number of rounds: 64 rounds give about 4× one round, near half precision's step
-  (2⁻¹¹ ≈ 4.9e-4).
-- It stays far below what running the prompt in other calls moves (0.04 to 0.08).
-- The output after 64 rounds is as close to A as after one: KL 1.2e-3 on Qwen4, 4.3e-3 on Flash-Next.
-- So the accumulation does not call for option (a).
-
-**The output** (KL divergence from A, the mean over the 128 positions):
-- Qwen4:
-  - A in other calls: 1.8e-3;
-  - B and V2: 1.1e-3 to 3.3e-3;
-  - 1 to 64 rounds: 1.2e-3 to 1.3e-3;
-  - keys not rotated: 3.1e-3; nothing rotated: 5.0e-3.
-- Flash-Next:
-  - A in other calls: 1.0e-2;
-  - B and V2: 3.4e-3 to 1.3e-2;
-  - rounds: 4.3e-3 to 7.8e-3;
-  - nothing rotated: 1.1e-2.
-- The greedy token agrees with A's at 123 to 128 of the 128 positions in every run. This is the comparison that
-  cannot see a missed rotation (above).
+- **The RMS** grows slowly: 64 rounds give under 3× one round.
+- **The worst slot** grows faster: to 0.9% on Qwen4 and 0.7% on Flash-Next after 64 rounds. That is the cost of 64
+  images before a key, or 64 cuts there and back.
+- **The output:** after 64 rounds it stays within the range of the B runs (KL 3.1e-3 on Qwen4, 6.6e-4 on
+  Flash-Next).
+- So the accumulation does not call for option (a). The worst slot is the number to watch if a conversation with
+  very many images shows trouble.
 
 **In sessions** (`--sessions`):
 - **Setup:** two sessions made as `ugollm serve --sessions 2` makes them, their caches regions backed by the pool.
@@ -690,19 +690,26 @@ between the calls:
   - session 1's logits are bit-identical to those of the same schedule without shifts;
   - session 0's numbers equal the single-session run's to the last digit;
   - the rotation touched backed positions only (no fault).
-- **Not covered:** session 1 decoded with the single-session decode program, not in batched draft-and-verify cycles
-  (`--batch-verify`). Those read the same table, which holds the model's own rows between the calls.
+- **Not covered by this run** (item 3 named `--batch-verify` and request lines):
+  - session 1 decoded with the single-session decode program, not in batched draft-and-verify cycles;
+  - its full logits were compared, not request lines;
+  - the batched cycles read the same table, which holds the model's own rows between calls. Their check falls to
+    V4, which runs the server.
 
-**Gate for V3 and V4:** the state check, per family:
-- each family's rotated/unrotated ratio at most 1.5× that of A in other calls, against the 4× to 60× of a miss;
-- and the output within A-in-other-calls' KL.
-
-Memory: the lowest free memory was 52.8 GiB on Qwen4 and 14.5 GiB on Flash-Next, in sessions.
+**Gate for V3 and V4:**
+- **The first attention block:**
+  - the never-rotated dimensions equal at every image layout;
+  - every slot's rotated dimensions within 1e-3 relative: twice half's step, against 1.07 for a miss;
+  - every block key within 1e-6.
+- **The deeper blocks:** each family's ratio at most 1.2× that of A in other calls (B: at most 1.04×; a miss:
+  4× to 590×).
+- **Memory:** the lowest free memory was 42.6 GiB on Qwen4 and 14.5 GiB on Flash-Next, in sessions.
 
 ### 15.2 The encoder's stages (V0, item 2)
 
 - **The tool:** `llama-mtmd-debug`, built from v1.1.1 in its own directory, `.ref/v1.1.1/llama.cpp/build-mtmd`.
-  The reference `llama-server` build was not reconfigured.
+  The reference `llama-server` build was not reconfigured. The build commands are in `tools/vision_capture.py`.
+  Its `encoder MODEL` runs the tool and writes the dump; a rerun reproduced both dumps stage for stage.
 - **The input:** its synthetic "rainbow" image at 256×256 (256 patches, 64 tokens).
 - **The dumps:** for each file's `mmproj-BF16.gguf`, the 610 computing stages. Each stage keeps its first and last
   3 entries along every axis and its sum. Stored as `tests/golden/vision/encoder/*.rainbow-256.txt.gz` (178 KB
@@ -717,6 +724,10 @@ Memory: the lowest free memory was 52.8 GiB on Qwen4 and 14.5 GiB on Flash-Next,
   - **Position embedding:** the 48×48 table is resized by `UPSCALE` to the patch grid.
   - **Merging:** groups of 2×2 patches become rows of 4,608 for `mm.0` (4,608 → 4,608), then GELU and `mm.2`.
 - **Next:** V1's float64 reference is checked against these entries and sums.
+  - The tool feeds its image raw, in [0, 1], without the processor's mean and std. The reference must be fed the
+    same way for this comparison.
+  - The entries are printed to 4 decimals and the sums in float32. So the dumps check the reference's structure
+    and scale, not a tolerance. The tolerances come from float64 (section 7).
 - **A warning in llama.cpp's log:** "Qwen-VL models require at minimum 1024 image tokens to function correctly on
   grounding tasks" (github.com/ggml-org/llama.cpp/issues/16842). That concerns grounding (boxes and coordinates),
   not the bounds. Decision 3 keeps the model's own 64.
