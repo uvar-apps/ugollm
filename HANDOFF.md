@@ -477,8 +477,10 @@ Each is listed with where its details are.
 10. **The website's social preview image** (`site/img/og.png`) must be uploaded by hand: GitHub repository Settings,
     General, Social preview. There is no API for it.
 11. **Vision** (images through the mmproj files) is planned in `docs/08-vision.md`, steps V0 to V8. The maintainer
-    asked for the plan on 2026-12-10 and answered its seven decisions by 2026-12-11 (section 7 below). Nothing is
-    built; V0 starts when the maintainer says so. Structured output and other new phases are not started: ask
+    asked for the plan on 2026-12-10 and answered its seven decisions by 2026-12-11 (section 7 below). V0 is done
+    (2026-12-11, docs/08 section 15): the frame-shift probe (`tools/vision_shift_probe.py`), the llama.cpp
+    references (`tools/vision_capture.py`, `tests/golden/vision/`) and the encoder stage dumps. No serving code is
+    built; V1 starts when the maintainer says so. Structured output and other new phases are not started: ask
     before starting one.
 
 ## 7. Decisions already made: don't re-propose these

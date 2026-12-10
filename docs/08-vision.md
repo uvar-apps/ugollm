@@ -1,7 +1,8 @@
 # Vision: images through the mmproj files
 
-Status: plan, 2026-12-10; all seven decisions of section 13 answered by 2026-12-11. Nothing in it is built yet.
-Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8), section 13 the decisions.
+Status: plan, 2026-12-10; all seven decisions of section 13 answered by 2026-12-11. V0 done on 2026-12-11 (section
+15); no serving code is built yet. Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8),
+section 13 the decisions, section 15 the results.
 
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
@@ -417,7 +418,7 @@ a turn that re-sends it will often resume inside it. V6's gate covers that case.
 **Cost:** one pass over the session's cached K before each image, on 64 of the 256 dims of 11 or 12 blocks plus
 MTP. At 100,000 cached tokens that is about 0.6 GB read and written (inferred: about 3 ms at 200 GB/s).
 
-**Checked in V0, before anything else is built,** with text only:
+**Checked in V0, before anything else is built,** with text only (results in section 15.1):
 - **Run A:** a prompt run as today.
 - **Run B:** the same prompt, with its first part prefilled at shifted rows (table rows of slot + D, written
   before those calls and restored after). Then those keys are rotated back by −D, and the rest runs as today.
@@ -556,10 +557,12 @@ Attention adds 124,416·N² FLOP for N patches.
 ## 14. Risks and open questions
 
 - **The frame shift is new.** If V0 finds another place that holds positions, section 9.5 is revised, or option
-  (a) is brought back to the maintainer (decision 2).
+  (a) is brought back to the maintainer (decision 2). V0 found none (section 15.1): the attention keys, the block
+  keys and the MTP keys are the only ones, all three rotated, and its state check gates V3 and V4.
 - **Rounding that accumulates.** Keys are rounded again at every rotation, and a long conversation with many
   images rotates its earliest keys many times (section 7). If V0's 64-round run drifts beyond the gate, the
-  results go to the maintainer with option (a) as the alternative (decision 2).
+  results go to the maintainer with option (a) as the alternative (decision 2). It did not: 64 rounds leave 5e-4
+  relative RMS on the keys, about 4× one round, far below the spread of running a prompt in other calls (15.1).
 - **Positions backed on demand.** With `--sessions`, the rotation and the table writes must stay within the
   session's backed slots (9.5, step 1).
 - **Text rows in the embedding program** might round differently from the base program. That would only matter
@@ -572,3 +575,199 @@ Attention adds 124,416·N² FLOP for N patches.
 - **Encoder precision.** float16 weights and inputs with float32 accumulation should beat BF16 (section 5). If a
   layer's activations exceed float16's range, those products stay in float32. V1 measures this.
 - **The CPU reference is slow on large images.** V0 records how slow, and the references stay at sizes it can do.
+
+## 15. V0 results (2026-12-11)
+
+V0 passed. The frame shift holds on Qwen4 `UD-Q4_K_XL` and Flash-Next `UD-Q4_K_XL`, alone and in sessions
+(`UD-Q8_K_XL` runs Qwen4's code). The references of the three files, the encoder dumps and the bounds are in place.
+Nothing in V0 calls for revising section 9.5 before V1.
+
+### 15.1 The frame-shift probe (V0, items 3 and 4)
+
+`tools/vision_shift_probe.py`, run on 2026-12-11 through the guard on scratch copies of the saved program sets
+(loaded, nothing rebuilt), with production's constants (`CHUNK`, `DRAFTS`, `COPY`, `EXTEND`, `JITBEAM=2`):
+
+- **The prompt:** 11,445 tokens on Qwen4 `UD-Q4_K_XL` and 11,444 on Flash-Next `UD-Q4_K_XL`, from this
+  repository's documents, with a question about their first rule, rendered with each model's own template.
+- **The shifted part:** slots 0 to 11,430. It ends off the 4-slot grid, 13 tokens before the prompt's end.
+- **V2, an image mid-block:** the first part ends at 9,430, and the second part starts there, off the grid, with its
+  block's earlier rows in the frame.
+- **The readout:**
+  - 128 positions: after the prompt, then after each token of A's greedy reply, fed in every run;
+  - the state after the shifted part: each block's cached keys and block keys, and the MTP block's.
+
+**The tables (item 4).** Each model has one table buffer for all its attention blocks, the MTP block's included:
+- Qwen4: 1,050,623 × 64 for 11 blocks;
+- Flash-Next: 264,191 × 64 for 13 blocks.
+
+On Qwen4 it is also the session's own `_rope`. B's result shows that the loaded programs read it on both models:
+had they read rows of their own, B's keys rotated back by −D would be off by D, like the "no rotation" control
+below.
+
+**The state check decides; the output barely can.**
+- A whole context shifted by D reads to the model like a gap of D tokens before the last ones, which it tolerates.
+- At 11k tokens the sparse attention keeps most blocks whatever their keys.
+- Any perturbation, even one rounding of the keys, moves the KL to the level of running the same prompt in other
+  calls, through the expert routing.
+
+So each run compares its state with A's, per family. It sets the relative RMS difference of the rotated
+dimensions (the keys' first 64, the block keys' first 64) beside that of the dimensions never rotated, which B
+computes from the same inputs at other positions. A right rotation keeps the two alike. A missed one puts the
+rotated dimensions near 1.
+
+Relative RMS against A, the largest over the blocks, rotated / not rotated:
+
+| Run | Keys | Block keys | MTP keys |
+|---|---|---|---|
+| Qwen4: A in other calls (3 instead of 2) | 0.082 / 0.071 | 0.049 / 0.036 | 0.066 / 0.060 |
+| Qwen4: B, D = 992 | 0.153 / 0.135 | 0.083 / 0.069 | 0.120 / 0.106 |
+| Qwen4: V2, D = 992 | 0.060 / 0.053 | 0.033 / 0.027 | 0.047 / 0.042 |
+| Qwen4: B, D = 16,256 | 0.165 / 0.145 | 0.095 / 0.074 | 0.133 / 0.118 |
+| Qwen4: V2, D = 16,256 | 0.060 / 0.053 | 0.034 / 0.028 | 0.052 / 0.046 |
+| Qwen4: B, D = 992, keys not rotated | **1.07** / 0.135 | 0.083 / 0.069 | 0.120 / 0.106 |
+| Qwen4: B, D = 992, block keys not rotated | 0.153 / 0.135 | **1.17** / 0.069 | 0.120 / 0.106 |
+| Qwen4: B, D = 992, MTP keys not rotated | 0.153 / 0.135 | 0.083 / 0.069 | **0.45** / 0.106 |
+| Flash-Next: A in other calls | 0.041 / 0.043 | 0.029 / 0.026 | 0.026 / 0.0043 |
+| Flash-Next: B, D = 992 | 0.082 / 0.093 | 0.063 / 0.057 | 0.054 / 0.0094 |
+| Flash-Next: V2, D = 992 | 0.026 / 0.029 | 0.019 / 0.017 | 0.018 / 0.0029 |
+| Flash-Next: B, D = 16,256 | 0.085 / 0.095 | 0.065 / 0.059 | 0.057 / 0.0097 |
+| Flash-Next: V2, D = 16,256 | 0.027 / 0.029 | 0.018 / 0.017 | 0.018 / 0.0029 |
+| Flash-Next: B, D = 992, keys not rotated | **1.07** / 0.093 | 0.063 / 0.057 | 0.054 / 0.0094 |
+| Flash-Next: B, D = 992, block keys not rotated | 0.082 / 0.093 | **0.95** / 0.057 | 0.054 / 0.0094 |
+| Flash-Next: B, D = 992, MTP keys not rotated | 0.082 / 0.093 | 0.063 / 0.057 | **0.59** / 0.0094 |
+
+Reading the table:
+- **The differences themselves** (0.03 to 0.17) are not rounding. Running the same prompt in other calls gives the
+  same size. Rounding moves an expert choice here and there, and a token routed differently has different keys.
+- **The ratio of the two columns** is what a missed rotation changes:
+  - B's ratios stay within about 1.1× of A-in-other-calls' (Flash-Next's MTP keys are about 6 in both runs);
+  - each control that leaves one family unrotated raises that family's ratio 4× to 60×.
+  - Every place that holds positions is covered: the attention keys, the block keys, the MTP keys. The raw keys
+    of the sparse attention need nothing.
+- **A again** in the same process is bit-identical, and **B with D = 0** (the table writes alone) too, on both
+  models.
+
+**Rounding that accumulates** (section 7). On A's own state, the keys were rotated by +992 and back n times
+between the calls:
+
+| | 1 round | 8 rounds | 64 rounds |
+|---|---|---|---|
+| Qwen4 keys (half) | 1.3e-4 | 1.8e-4 | 5.0e-4 |
+| Qwen4 block keys (float32) | 9.4e-8 | 7.0e-7 | 5.2e-6 |
+| Qwen4 MTP keys | 6.3e-5 | 1.3e-4 | 5.2e-4 |
+| Flash-Next keys | 1.3e-4 | 1.8e-4 | 5.8e-4 |
+| Flash-Next block keys | 9.4e-8 | 7.1e-7 | 5.3e-6 |
+| Flash-Next MTP keys | 7.7e-5 | 1.2e-4 | 4.3e-4 |
+
+- It grows more slowly than the number of rounds: 64 rounds give about 4× one round, near half precision's step
+  (2⁻¹¹ ≈ 4.9e-4).
+- It stays far below what running the prompt in other calls moves (0.04 to 0.08).
+- The output after 64 rounds is as close to A as after one: KL 1.2e-3 on Qwen4, 4.3e-3 on Flash-Next.
+- So the accumulation does not call for option (a).
+
+**The output** (KL divergence from A, the mean over the 128 positions):
+- Qwen4:
+  - A in other calls: 1.8e-3;
+  - B and V2: 1.1e-3 to 3.3e-3;
+  - 1 to 64 rounds: 1.2e-3 to 1.3e-3;
+  - keys not rotated: 3.1e-3; nothing rotated: 5.0e-3.
+- Flash-Next:
+  - A in other calls: 1.0e-2;
+  - B and V2: 3.4e-3 to 1.3e-2;
+  - rounds: 4.3e-3 to 7.8e-3;
+  - nothing rotated: 1.1e-2.
+- The greedy token agrees with A's at 123 to 128 of the 128 positions in every run. This is the comparison that
+  cannot see a missed rotation (above).
+
+**In sessions** (`--sessions`):
+- **Setup:** two sessions made as `ugollm serve --sessions 2` makes them, their caches regions backed by the pool.
+- **The schedule:**
+  - session 0 runs B with its shifted part in calls of 2,048 tokens;
+  - each call's frame rows are written before it and put back after it, and its keys are rotated back after the
+    last;
+  - session 1 decodes 4 steps between the calls, 41 steps in all.
+- **Results, on both models at D = 992 and 16,256:**
+  - session 1's logits are bit-identical to those of the same schedule without shifts;
+  - session 0's numbers equal the single-session run's to the last digit;
+  - the rotation touched backed positions only (no fault).
+- **Not covered:** session 1 decoded with the single-session decode program, not in batched draft-and-verify cycles
+  (`--batch-verify`). Those read the same table, which holds the model's own rows between the calls.
+
+**Gate for V3 and V4:** the state check, per family:
+- each family's rotated/unrotated ratio at most 1.5× that of A in other calls, against the 4× to 60× of a miss;
+- and the output within A-in-other-calls' KL.
+
+Memory: the lowest free memory was 52.8 GiB on Qwen4 and 14.5 GiB on Flash-Next, in sessions.
+
+### 15.2 The encoder's stages (V0, item 2)
+
+- **The tool:** `llama-mtmd-debug`, built from v1.1.1 in its own directory, `.ref/v1.1.1/llama.cpp/build-mtmd`.
+  The reference `llama-server` build was not reconfigured.
+- **The input:** its synthetic "rainbow" image at 256×256 (256 patches, 64 tokens).
+- **The dumps:** for each file's `mmproj-BF16.gguf`, the 610 computing stages. Each stage keeps its first and last
+  3 entries along every axis and its sum. Stored as `tests/golden/vision/encoder/*.rainbow-256.txt.gz` (178 KB
+  each). Reshapes, permutes and copies are left out.
+- **What they show:**
+  - **The two encoders differ.** Both have 27 layers at width 1,152, but the weights differ (the patch embedding's
+    sum is 5,270 on Qwen4 and 6,802 on Flash-Next). The merger projects to 2,048 on Qwen4 and 2,560 on
+    Flash-Next. V1 checks both.
+  - **No deepstack branch:** the merger reads only the last layer, after `post_ln`.
+  - **The patch kernels:** llama.cpp unfolds the image into float16 before the two patch products (`IM2COL`, f16),
+    and adds the two products after.
+  - **Position embedding:** the 48×48 table is resized by `UPSCALE` to the patch grid.
+  - **Merging:** groups of 2×2 patches become rows of 4,608 for `mm.0` (4,608 → 4,608), then GELU and `mm.2`.
+- **Next:** V1's float64 reference is checked against these entries and sums.
+- **A warning in llama.cpp's log:** "Qwen-VL models require at minimum 1024 image tokens to function correctly on
+  grounding tasks" (github.com/ggml-org/llama.cpp/issues/16842). That concerns grounding (boxes and coordinates),
+  not the bounds. Decision 3 keeps the model's own 64.
+
+### 15.3 The references (V0, item 1)
+
+- **The tool:** `tools/vision_capture.py`: `images` writes the test images, and `capture MODEL` writes a record.
+- **The server:** llama-server v1.1.1 on the CPU (16 threads), with:
+  - `--mmproj mmproj-BF16.gguf`;
+  - `--image-min-tokens 64 --image-max-tokens 16384`;
+  - each prompt through `/completion` with its image as `multimodal_data`.
+- **The prompt text:** what ugollm's templates render today for an image part,
+  `<|vision_start|><|image_pad|><|vision_end|>`, with llama-server's media marker in its place.
+  - That marker is random at each start; the tool reads it from `/props`.
+  - mtmd adds the wrap tokens around the image itself.
+- **The record:** for each prompt, the top 8 log-probabilities of 16 greedy tokens and the CPU time. Stored as
+  `tests/golden/vision/<file>.json`, with the images in `tests/golden/vision/images/`.
+- **Checks:**
+  - every prompt's evaluated token count equals its text's tokens plus each image's grid and 2 wrap tokens: true
+    for all 21;
+  - no server log has a "cap image_max_tokens" line;
+  - `tests/test_vision_records.py` checks the records against the images.
+
+The images are 32-aligned, so neither side resizes. Resize is checked apart, in V2:
+
+| Prompt | Image | Tokens | Qwen4 Q4 | Qwen4 Q8 | Flash-Next Q4 |
+|---|---|---|---|---|---|
+| `shapes_64` | shapes, 256×256 | 64 | 1.7 s | 2.0 s | 55.4 s (first: weights paged in) |
+| `shapes_256` | shapes, 512×512 | 256 | 2.8 s | 3.2 s | 26.8 s |
+| `landscape_1024` | a house under the sun, 1024×1024 | 1,024 | 9.7 s | 9.6 s | 40.3 s |
+| `board_4096` | chessboard and disk, 2048×2048 | 4,096 | 55.7 s | 53.7 s | 99.6 s |
+| `bars_4x3` | bars and disk, 1024×768 | 768 | 7.1 s | 7.2 s | 15.2 s |
+| `site_crop` | the website's preview image (text), 1184×608 crop | 703 | 6.7 s | 6.8 s | 17.7 s |
+| `two_images` | 512×512 and 256×256 | 256 + 64 | 3.5 s | 3.8 s | 7.6 s |
+
+- **The times** are the whole request: encoding, prefill and 16 tokens.
+- **`board_4096`** spans three of ugollm's 2,048-token prefill calls. It fits on all three files, Flash-Next too:
+  - the lowest free memory during a capture was 106.8 GiB on Qwen4 `UD-Q4_K_XL`, 113.6 GiB on `UD-Q8_K_XL` and
+    71.6 GiB on Flash-Next;
+  - so the multi-call check of section 7 has a reference on each file.
+- **The crop** is of the project's own website preview (`site/img/og.png`), a rendered page of text and figures,
+  in place of a screenshot.
+- **The greedy text** starts each reply's reasoning, for example "The user wants the text extracted from the image.
+  I need to transcribe everything". V3 compares log-probabilities, not text.
+
+### 15.4 The token bounds (V0, item 5)
+
+Both original models' `preprocessor_config.json`, read on Hugging Face on 2026-12-11 (`Qwen/Qwen4-35B-A3B` and
+`Qwen/Qwen3.8-Flash-Next`), give the same settings:
+- `size`: `shortest_edge` 65,536 and `longest_edge` 16,777,216 pixels;
+- `patch_size` 16, `merge_size` 2, `temporal_patch_size` 2;
+- `image_mean` and `image_std` 0.5.
+
+At 32×32 pixels a token, that is 64 to 16,384 tokens: decision 3, confirmed.
