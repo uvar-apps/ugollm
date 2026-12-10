@@ -5,7 +5,8 @@ the steps (V0–V8), section 13 the decisions wanted.
 
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
-27B: no vision work, no proofs, not deleted (decision 1, decided 2026-12-10).
+27B: no vision work, no proofs, not deleted (decision 1, decided 2026-12-10). Positions use the frame shift of
+section 9.5 (decision 2, decided 2026-12-10).
 
 Sources:
 - the mmproj files' own headers, read on 2026-12-10;
@@ -222,7 +223,8 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 - **The frame shift adds a half-precision rounding** to every key it rotates, each time it rotates it. Every
   later image rotates all earlier keys again, and every cut rotates them back. So a conversation with many images
   rounds its earliest keys many times. V0 measures the effect after 1, 8 and 64 rotations (there and back) against
-  an unshifted run and the run-to-run spread. If it grows with the count, that is the case for option (a).
+  an unshifted run and the run-to-run spread. If it grows with the count, the measurement goes to the maintainer
+  with option (a) as the alternative (decision 2).
 
 ## 8. Layout, switch and what stays untouched
 
@@ -489,6 +491,8 @@ Attention adds 124,416·N² FLOP for N patches.
    and HANDOFF.md section 1 say so.
 2. **Positions.** The frame shift (b, recommended, section 9.5) or rotary positions apart from slots in every
    program (a, section 6).
+   **Decided on 2026-12-10: the frame shift.** If V0's probe fails, or its 64-round run drifts beyond the gate,
+   the results go to the maintainer before anything else is built: moving to (a) re-opens this decision.
 3. **Image token bounds.** The model's own processor's 64 to 16,384 (Gufo's; rule 8 points here) or llama.cpp's
    default 8 to 4,096. Whichever is chosen, the reference capture uses the same bounds.
 4. **Image sources.** `data:` URLs only (recommended: the server makes no outgoing requests), or `http(s)` URLs
@@ -501,10 +505,11 @@ Attention adds 124,416·N² FLOP for N patches.
 
 ## 14. Risks and open questions
 
-- **The frame shift is new.** If V0 finds another place that holds positions, the design moves towards (a).
+- **The frame shift is new.** If V0 finds another place that holds positions, section 9.5 is revised, or option
+  (a) is brought back to the maintainer (decision 2).
 - **Rounding that accumulates.** Keys are rounded again at every rotation, and a long conversation with many
-  images rotates its earliest keys many times (section 7). If V0's 64-round run drifts beyond the gate, the design
-  moves towards (a).
+  images rotates its earliest keys many times (section 7). If V0's 64-round run drifts beyond the gate, the
+  results go to the maintainer with option (a) as the alternative (decision 2).
 - **Positions backed on demand.** With `--sessions`, the rotation and the table writes must stay within the
   session's backed slots (9.5, step 1).
 - **Text rows in the embedding program** might round differently from the base program. That would only matter
