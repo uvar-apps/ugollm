@@ -3,6 +3,7 @@
 
     tools/vision_capture.py images                        # write the test images to tests/golden/vision/images
     tools/vision_capture.py capture MODEL [--only NAME,...] [--log FILE]
+    tools/vision_capture.py encoder MODEL                 # the encoder's stages, tests/golden/vision/encoder
 
 `capture` starts the reference `llama-server` (.ref/v1.1.1, CPU only) with the model, its `mmproj-BF16.gguf`
 (decision 6) and the token bounds of decision 3 (`--image-min-tokens 64 --image-max-tokens 16384`), sends each
@@ -14,6 +15,16 @@ images and their token grids, the top 8 log-probabilities of each of 16 greedy t
 Each prompt's evaluated token count is checked against the expected one: the text pieces' tokens plus each image's
 grid and its two wrap tokens. A difference, or a "cap image_max_tokens" line in the server's log, fails the
 capture: the image would not be the one the record names.
+
+`encoder` runs llama.cpp's `llama-mtmd-debug` on the model's `mmproj-BF16.gguf` with its synthetic "rainbow" image
+at 256x256 (64 tokens) and keeps the computing stages of its dump (views left out): each tensor's first and last 3
+entries along every axis, printed to 4 decimals, and its float32 sum. That checks a reference's structure and
+scale, not a tolerance. The tool takes its image raw, in [0, 1], without the processor's mean and std: a reference
+compared with it is fed the same way. It is built apart from the reference server, which stays as it is:
+
+    cmake -S .ref/v1.1.1/llama.cpp -B .ref/v1.1.1/llama.cpp/build-mtmd -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DGGML_NATIVE=ON -DBUILD_SHARED_LIBS=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+    cmake --build .ref/v1.1.1/llama.cpp/build-mtmd --target llama-mtmd-debug
 
 The test images are aligned to 32 pixels, so neither side resizes them (resize is checked apart, in V2). PNGs are
 written and read with numpy and zlib.
@@ -43,6 +54,7 @@ REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "tests" / "golden" / "vision"
 IMAGES = OUT / "images"
 SERVER = REPO / ".ref" / "v1.1.1" / "llama.cpp" / "build" / "bin" / "llama-server"
+DEBUG = REPO / ".ref" / "v1.1.1" / "llama.cpp" / "build-mtmd" / "bin" / "llama-mtmd-debug"
 WRAP = "<|vision_start|><|image_pad|><|vision_end|>"  # what ugollm's templates render for an image part
 # llama-server's media marker is random per start (`get_media_marker`): read from /props. mtmd adds the wrap tokens
 # around each image itself (PROJECTOR_TYPE_QWEN3VL)
@@ -210,11 +222,7 @@ def capture(model: str, only: set[str] | None, log: Path) -> int:
     from ugollm.weights.resolve import find_model
 
     path = find_model(model)
-    mmproj = path.parent.parent / "mmproj-BF16.gguf"
-    if not mmproj.exists():
-        mmproj = path.parent / "mmproj-BF16.gguf"
-    if not mmproj.exists():
-        raise SystemExit(f"no mmproj-BF16.gguf beside {path}")
+    mmproj = mmproj_of(path)
     texts = {name: render(path, imgs, q) for name, (imgs, q) in PROMPTS.items() if only is None or name in only}
     for name, text in texts.items():
         assert text.count(WRAP) == len(PROMPTS[name][0]), f"{name}: {text.count(WRAP)} image parts rendered"
@@ -319,6 +327,54 @@ def capture(model: str, only: set[str] | None, log: Path) -> int:
     return 0
 
 
+def mmproj_of(path: Path) -> Path:
+    for place in (path.parent.parent, path.parent):
+        if (place / "mmproj-BF16.gguf").exists():
+            return place / "mmproj-BF16.gguf"
+    raise SystemExit(f"no mmproj-BF16.gguf beside {path}")
+
+
+def encoder(model: str) -> int:
+    """llama-mtmd-debug's stages for the rainbow image, to tests/golden/vision/encoder/<model>.mmproj-bf16...gz."""
+    import gzip
+
+    from ugollm import qwen4
+    from ugollm.weights.resolve import find_model
+
+    path = find_model(model)
+    mmproj = mmproj_of(path)
+    family = "qwen4-35b-a3b" if qwen4.handles(path) else "qwen3.8-flash-next"
+    cmd = [str(DEBUG), "-m", str(path), "--mmproj", str(mmproj), "-p", "encode", "--image", "rainbow", "-n", "256"]
+    cmd += ["-t", "16", "-ngl", "0", "--no-warmup"]
+    print(" ".join(cmd))
+    log = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", check=True)
+    views = re.compile(r"\)\s+(RESHAPE|PERMUTE|TRANSPOSE|VIEW|CONT)\(")
+    revision = (SERVER.parent.parent / "REVISION").read_text().split()
+    out = [
+        f"# llama-mtmd-debug (llama.cpp {revision[0]}, {revision[1][:7]}) -p encode --image rainbow -n 256: "
+        f"mmproj-BF16.gguf of {family}, CPU, 16 threads, {time.strftime('%Y-%m-%d')}",
+        "# each tensor: its first and last 3 entries along every axis (ggml order, innermost first) and its sum",
+    ]
+    keep, started, kept = False, False, 0
+    for line in log.stdout.splitlines():  # both streams, in order
+        if line.startswith("common_debug_cb_eval:"):
+            started = True
+            keep = not views.search(line)
+            kept += keep
+        elif not started or not line.startswith(" "):
+            continue
+        if keep:
+            out.append(line)
+    if kept == 0:
+        raise SystemExit("no stages in llama-mtmd-debug's output")
+    dest = OUT / "encoder" / f"{family}.mmproj-bf16.rainbow-256.txt.gz"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(dest, "wt", compresslevel=9) as f:
+        f.write("\n".join(out) + "\n")
+    print(f"wrote {dest}: {kept} stages")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -327,11 +383,15 @@ def main() -> int:
     cap.add_argument("model")
     cap.add_argument("--only", default=None, help="comma-separated prompt names")
     cap.add_argument("--log", type=Path, default=Path("llama-server-vision.log"))
+    enc = sub.add_parser("encoder")
+    enc.add_argument("model")
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
     if args.cmd == "images":
         make_images()
         return 0
+    if args.cmd == "encoder":
+        return encoder(args.model)
     return capture(args.model, set(args.only.split(",")) if args.only else None, args.log)
 
 
