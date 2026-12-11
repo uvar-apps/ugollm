@@ -325,7 +325,8 @@ As built in V1 (`ugollm.vision`, section 16 for the measurements):
 - **Weights:** read by `ugollm.vision.mmproj`, its own reader of the GGUF header (the shared `weights/gguf.py` does
   not give the data's start and stays untouched). It takes BF16 (type 30) and the 4-D patch kernels.
   - The two patch kernels are summed once at load, for still images. They stay float32.
-  - The other weights are converted to float16. A few tiny values are not exact (0.04%) and none overflows.
+  - The product weights (QKV, output, up, down and the merger's two) are converted to float16. A few tiny values are
+    not exact (0.04%) and none overflows. LayerNorm weights and biases stay float32.
 - **Arithmetic:** float16 inputs to the matrix products with float32 accumulation. Residual stream, LayerNorm,
   rotary, softmax and GELU in float32. The attention weights are rounded to float16 for their product with V.
 - **Shapes:** static shapes at symbolic offsets, not a symbolic patch count.
@@ -343,7 +344,7 @@ As built in V1 (`ugollm.vision`, section 16 for the measurements):
   - Query tiles of 512 run over key blocks of 512 with an online softmax: the running maximum, sum and weighted
     values in float32. One step's scores take 16 MiB.
   - 512-key steps ran 2.3× faster than 4,096-key steps and 1.5× faster than 1,024. tinygrad writes the scores out
-    between its kernels, and 16 MiB of them stay in the GPU's cache.
+    between its kernels; that 16 MiB of them stay in the GPU's cache is inferred, not measured.
   - It reaches about 5 TFLOP/s. That calls for V7's flash-style kernel (section 16.4).
 - **Memory** is sized by the image (rule 8: no artificial limit).
   - The state between programs is held in regions (`ugollm.sessions.regions`, imported unchanged): the inputs, the
@@ -496,7 +497,9 @@ MTP. At 100,000 cached tokens that is about 0.6 GB read and written (inferred: a
 ## 10. Encode times and memory (measured in V1, 2026-12-11)
 
 Measured with `tools/vision_encoder_check.py --beam --phases` on both families, through the guard (section 16).
-Programs built with `JITBEAM=2` as the servers build. The encode is the median of 3 replays after the build (1 at
+Programs built with `JITBEAM=2` as the servers build, from the kernel searches in tinygrad's shared cache
+(`~/.cache/tinygrad/cache.db`, which these runs added to; see the build bullet for a fresh search). The encode is
+the median of 3 replays after the build (1 at
 16,384 tokens), waited for by polling. Attention is its share of the same encode, timed apart. State is the memory
 backed for the image (9.3).
 
@@ -521,14 +524,19 @@ backed for the image (9.3).
   - V7's fused kernel is the remedy (16.4).
 - **Memory beside the state:**
   - weights and fixed buffers: 0.91 GiB at load, by tinygrad's count;
-  - the programs' own buffers bring that to 0.95 GiB with the 512-patch programs and 1.2 GiB with the 4,096-patch
-    ones as well, whatever the image.
+  - the programs' own buffers bring that to 0.95 to 1.08 GiB with the 512-patch programs and 1.1 to 1.23 GiB with
+    the 4,096-patch ones as well, whatever the image.
   - System-wide, GPU-only runs went down 3.7 GiB (16,384 patches) to 6.3 GiB (the largest image) from their start.
     That includes tinygrad's compile workers and the host's copies of the image's tables.
 - **Build:** with an empty kernel cache (a scratch `CACHEDB`), the programs took about 4.9 minutes for Qwen4 and
   4.2 for Flash-Next. That is the first two encodes of a 703-token and a 1,024-token image, less their steady time.
-  - Those builds' programs then ran 12 to 32% slower than the table's (one run each). BEAM's choices vary from
-    search to search.
+  - Those builds' programs then ran 11 to 33% slower than the table's. Only attention moved: 0.60 s against 0.42
+    at 1,024 tokens on Qwen4 and 0.51 against 0.42 on Flash-Next, and 9.4 s against 6.8 s at 4,096 tokens on Qwen4.
+    Products and the rest were unchanged.
+  - Re-timed in a new process from the same kernel cache, without searching again, attention stayed as slow. So the
+    fresh search picked slower attention kernels; the machine's state after a build was not the cause.
+  - A first start's own search may therefore give encodes up to a third slower than the table's: 0.73 to 0.81 s
+    at 1,024 tokens and 10.2 s at 4,096 on Qwen4. V7's kernel replaces these.
   - The vision set is not saved between starts yet; it is built at each start until V3 (9.8).
 - **The language model's prefill of the image tokens comes on top** (inferred, V3 and V4 measure it). It runs at
   today's rates. The README's agent
@@ -612,8 +620,8 @@ backed for the image (9.3).
   with a message. That is measured in V5, not set as a limit.
 - **Encoder precision.** float16 weights and inputs with float32 accumulation should beat BF16 (section 5). If a
   layer's activations exceed float16's range, those products stay in float32. V1 measured it (16.2): no product's
-  input comes near float16's range, and the output is 3 to 10 times closer to float64 than llama.cpp's BF16 CPU
-  encoder.
+  input comes near float16's range. On the same two images, the output is 7 to 10 times closer to float64 than
+  llama.cpp's BF16 roundings put it (16.1).
 - **The CPU reference is slow on large images.** V1 measured it: 240 s at 4,096 tokens and 1,909 s at 16,384, so
   every size has a whole reference.
 
@@ -862,8 +870,9 @@ the reference reproduces the dumps:
   on non-square grids by `tests/test_vision.py` (transcriptions of ggml's permutes, a table whose values are their
   own coordinates). llama.cpp's own outputs on non-square images (`bars_4x3`, `site_crop`) gate V3.
 - **GELU** is the tanh form, as in llama.cpp. Whether the original model uses the exact (erf) form was not checked.
-- **llama.cpp's own error against float64,** in the relative RMS measure of 16.2 (`vision_reference.py mimic`,
-  on `shapes_256x256` and `site_1184x608`):
+- **llama.cpp's roundings against float64:** the reference with `mimic`, which reproduces the dumps above, against
+  the reference without it. In the relative RMS measure of 16.2 (`vision_reference.py mimic`, on `shapes_256x256`
+  and `site_1184x608`; llama.cpp itself was not run on these images):
   - the output tokens: 1.0e-2 to 1.5e-2 on both families;
   - the last layer's residual: 0.9e-2 to 1.3e-2;
   - layer 0: 0.8e-3 to 1.0e-3.
@@ -899,9 +908,14 @@ and the largest difference over the stage's RMS. Images: the V0 test images, `ra
     the code is the same as Qwen4's but for the merger's width.
 - **The error does not grow with the image.** The output tokens are 1.3e-3 to 3.7e-3 at every size, 16,384 tokens
   included (3.5e-3), though the softmax there sums over 128 key blocks.
-- **The gates** (`GATES` in the tool) are 3 to 5 times the worst measured. End to end, 1.5e-2 is also llama.cpp's
-  own error against float64 (16.1). So an encoder within the gates is at least as close to float64 as llama.cpp's
-  CPU encoder; this one is 3 to 10 times closer. The tool exits with 1 when an image misses a gate.
+- **The gates** (`GATES` in the tool) are 3 to 5 times the worst measured. The tool exits with 1 when an image
+  misses a gate.
+  - End to end, 1.5e-2 is also the largest error measured for llama.cpp's roundings against float64 (16.1). That
+    is the reference run with llama.cpp's CPU roundings (`mimic`), which reproduces llama.cpp's dumps; llama.cpp
+    itself was not run on these images.
+  - So an encoder within the gates is about as close to float64 as llama.cpp's CPU encoder, or closer.
+  - On the two images `mimic` ran on (`shapes_256x256`, `site_1184x608`), this one is 7 to 10 times closer:
+    1.3e-3 to 1.5e-3 against 1.0e-2 to 1.5e-2.
 - **The control:** with `--control swap_xy` the gates are missed on `shapes_256x256` and `site_1184x608`:
   - the fed layers are 0.31 and 0.38 off;
   - the output tokens are 1.1 and 1.35 off;
@@ -939,8 +953,9 @@ and the largest difference over the stage's RMS. Images: the V0 test images, `ra
   | 2,048 | 1.03 s | |
   | 4,096 | 0.98 s | |
 
-  A 512-key step's scores are 16 MiB. tinygrad writes them out between its kernels, and at that size they stay in
-  the GPU's cache.
+  A 512-key step's scores are 16 MiB, and tinygrad writes them out between its kernels. Why smaller steps are
+  faster was not measured: the scores staying in the GPU's cache is inferred. Whether attention is bound by bytes
+  or by calls is for V7 to find.
 - **The state's layout:** Q, K and V are (patches, heads, 72). Head-major, their ranges could not end on the 2 MiB
   pieces that regions back. Moving them changed attention's time by under 1% (0.419 s against 0.417 s).
 

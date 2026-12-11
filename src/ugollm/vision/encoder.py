@@ -15,8 +15,8 @@ largest first:
 - attention, one tile of `UNIT` queries at a time: `att_init`, then `att_step` over blocks of `KEYS` keys with an
   online softmax (the running maximum, sum and weighted values in float32), then `att_finish`. The scores of one
   step are 16 x 512 x 512, never the whole 16 x patches^2 matrix. Steps of 512 keys ran 2.3x faster than steps of
-  4,096 and 1.5x faster than steps of 1,024 (section 16.3): tinygrad writes the scores out between kernels, and 16 MiB
-  of them stay in the GPU's cache;
+  4,096 and 1.5x faster than steps of 1,024 (section 16.3); tinygrad writes the scores out between kernels, and 16
+  MiB of them may stay in the GPU's cache (inferred);
 - `post`: output projection, residual, LayerNorm, FFN, residual;
 - `head`: post LayerNorm and the merger, on rows of 4 patches.
 A layer's weights are the programs' arguments, so the same programs run all 27 layers. Each program is a
