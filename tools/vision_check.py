@@ -19,7 +19,11 @@ DIR/vision on the first run and loaded by the next. The checks, in the order giv
             ones within 1e-3 at every slot, the block keys within 1e-6 at every block; deeper, each family's
             rotated/never-rotated ratio within 1.2x that of A against A in other calls (section 15.1). Controls
             that must fail it: image rows left as `<|image_pad|>`'s embedding, the past not rotated, rows and
-            columns swapped, image tokens at their slots' plain rows.
+            columns swapped, image tokens at their slots' plain rows. The first block is also given per segment
+            (cut at each image's first slot), beside the angle error each segment's keys should have from the
+            float32 table's rounding (computed from the table), and the table's own difference from float64 and
+            from llama.cpp's float32 angles. `--state-prompt long`: over 16,384 slots of documents, an image,
+            text, a second image (section 18.3).
   bitwise   a text-only call through the image program against the session's own program (a symbolic call of
             the same length): logits and caches compared bit for bit (section 14).
   reuse     after an image request: a text request that shares its first tokens equals a cold run bit for bit
@@ -37,6 +41,7 @@ CACHEDB.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import sys
@@ -67,7 +72,11 @@ def main() -> int:
     ap.add_argument("--mmproj", default=None, help="default: mmproj-BF16.gguf beside the model's folder")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--prompts", default="", help="comma-separated reference prompt names (default: all 7)")
-    ap.add_argument("--state-prompt", default="two_images")
+    ap.add_argument(
+        "--state-prompt",
+        default="two_images",
+        help="a reference prompt's name, or long: over 16,384 slots of documents, then two images apart",
+    )
     ap.add_argument("checks", nargs="*", default=["refs", "state", "bitwise", "reuse"])
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
@@ -220,6 +229,37 @@ def main() -> int:
         assert len(out) == p["evaluated"], (len(out), p["evaluated"])
         return out
 
+    def long_prompt() -> list[int]:
+        """The state check's long layout, at the workload's positions: more than one rotation tile (16,384 slots)
+        of this repository's documents, ending off the 4-slot grid; landscape_1024's image (1,024 tokens); text
+        enough for the next image to start a stretch of its own; shapes_256's image (256 tokens); a question."""
+        special = tokenizer.special_tokens
+        head = tokenizer.encode("<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n")
+        docs = tokenizer.encode_ordinary(
+            "\n\n".join((REPO / f).read_text() for f in ("HANDOFF.md", "AGENTS.md", "docs/08-vision.md"))
+        )
+        take = 16_500
+        while (len(head) + take + 1) % v_frame.BLOCK != 2:
+            take += 1
+        if len(docs) <= take:
+            raise SystemExit(f"the long layout needs {take} tokens of documents, not {len(docs)}")
+        files = [record["prompts"][k]["images"][0] for k in ("landscape_1024", "shapes_256")]
+        pictures = [v_image.prepare((GOLDEN / "images" / im["file"]).read_bytes()) for im in files]
+        between = tokenizer.encode_ordinary(
+            "\nThe picture above and the one below are two of the project's test images, drawn for its vision "
+            "checks. Read the documents first, then look at both pictures.\n"
+        )
+        tail = tokenizer.encode(
+            "\nHow do the two pictures differ, and what do they have to do with the documents above?<|im_end|>\n"
+            "<|im_start|>assistant\n<think>"
+        )
+        ids = head + docs[:take]
+        for k, pic in enumerate(pictures):
+            ident = runner.registry.add(pic)
+            ids += [special[v_request.VISION_START], *([ident] * pic.tokens), special[v_request.VISION_END]]
+            ids += between if k == 0 else tail
+        return ids
+
     def run_prompt(prompt: list[int]) -> tuple[Any, float]:
         """The prompt fed as the engine feeds it (slices of 4 chunks): the logits after it, and the seconds."""
         t = time.perf_counter()
@@ -247,9 +287,9 @@ def main() -> int:
 
     rope = int(s.model.config.rope_dim)
 
-    def compare_states(a: dict[str, Any], b: dict[str, Any], first: int = 0) -> dict[str, Any]:
-        """B (or a control) against A. With `first` (the first image's slot), the first block's rotated
-        differences are also given apart for the slots before it and from it on."""
+    def compare_states(a: dict[str, Any], b: dict[str, Any], firsts: tuple[int, ...] = ()) -> dict[str, Any]:
+        """B (or a control) against A. With `firsts` (each image's first slot), the first block's rotated
+        differences are also given apart for each segment of the prompt the images' first slots cut it into."""
 
         def rel(x: Any, y: Any) -> float:
             x, y = x.astype(np.float32), y.astype(np.float32)
@@ -257,6 +297,8 @@ def main() -> int:
 
         def worst(x: Any, y: Any, axes: tuple[int, ...]) -> float:
             x, y = x.astype(np.float32), y.astype(np.float32)
+            if x.size == 0:
+                return 0.0
             num = np.sqrt(np.sum((x - y) ** 2, axis=axes))
             return float(np.max(num / np.maximum(np.sqrt(np.sum(x**2, axis=axes)), 1e-30)))
 
@@ -268,22 +310,21 @@ def main() -> int:
             ba, bb = a["blk0.blockkeys"], b["blk0.blockkeys"]
             out["first block keys other max|d|"] = float(np.max(np.abs(ba[:, rope:] - bb[:, rope:])))
             out["first block keys rotated worst block"] = worst(ba[:, :rope], bb[:, :rope], (0, 1))
-        if first:  # the prefix's keys were rotated forward and back by the same rows: inverted exactly
-            # the blocks whose keys were written before the first image's call; the call writes the key of the block
-            # it starts in, at that block's frame row
-            fb = first // v_frame.BLOCK
-            parts = {
-                "before the first image": (slice(0, first), slice(0, fb)),
-                "from it on": (slice(first, None), slice(fb, None)),
-            }
-            for part, (slots, blocks_) in parts.items():
-                out[f"first keys rotated worst slot, {part}"] = worst(
-                    ka[:, :, slots, :rope], kb[:, :, slots, :rope], (0, 1, 3)
+        # per segment: the slots before the first image (rotated forward and back, by the same rows when one image
+        # joined), then from each image's first slot to the next's. An image's call writes the key of the indexer
+        # block it starts in, at that block's frame row, so the blocks are cut at first // BLOCK.
+        cuts = [0, *firsts, None]
+        for k, (lo, hi) in enumerate(itertools.pairwise(cuts)):
+            part = "before image 1" if k == 0 else f"from image {k}"
+            slots = slice(lo, hi)
+            blocks_ = slice(lo // v_frame.BLOCK, None if hi is None else hi // v_frame.BLOCK)
+            out[f"first keys rotated worst slot, {part}"] = worst(
+                ka[:, :, slots, :rope], kb[:, :, slots, :rope], (0, 1, 3)
+            )
+            if "blk0.blockkeys" in a:
+                out[f"first block keys rotated worst block, {part}"] = worst(
+                    ba[:, :rope, blocks_], bb[:, :rope, blocks_], (0, 1)
                 )
-                if "blk0.blockkeys" in a:
-                    out[f"first block keys rotated worst block, {part}"] = worst(
-                        ba[:, :rope, blocks_], bb[:, :rope, blocks_], (0, 1)
-                    )
         ratios: dict[str, float] = {}
         for key in a:
             name, kind = key.split(".")
@@ -356,26 +397,65 @@ def main() -> int:
                 "PASS" if passed else "FAIL",
             )
         elif check == "state":
-            p = record["prompts"][args.state_prompt]
-            prompt = prompt_ids(p)
+            prompt = long_prompt() if args.state_prompt == "long" else prompt_ids(record["prompts"][args.state_prompt])
             n = len(prompt)
             runner.forget()
 
-            bound = [0.0]
+            angle_report: dict[str, Any] = {}
 
-            def angle_bound(n: int) -> float:
-                """The largest angle, over the slots from the first image on and the pairs, between B's rotation
-                rotated back (its frame position's row less the row of the frame's total) and A's row (llama.cpp's
-                position's), from the table's own float32 rows: the rounding of a rotation by constant rows."""
+            def angles(n: int) -> dict[str, Any]:
+                """After the production run, from the table's own float32 rows: the largest angle, per segment and
+                over the pairs, between where B's keys end up once rotated back to llama.cpp's positions and A's
+                rows. A key is written at its frame position at its call (llama.cpp's position plus the savings of
+                the images held by then), each later image turns it by its saving (rows 0 and D), and the check
+                turns it back by the frame's total (rows T and 0). Beside it, two yardsticks at A's positions: the
+                table's own angles against float64 (p times the frequency) and against llama.cpp's float32 angles
+                (ggml_mrope_cache_init's running product, ggml-cpu/ops.cpp:6351-6418, emulated)."""
                 fr = runner.frame
-                lo = fr.images[0].first
-                frame_rows = vision.frame_rows(fr.positions(lo, n)).astype(np.float64)
-                true_rows = vision.frame_rows(fr.true_positions(lo, n)).astype(np.float64)
-                back = vision.read_rows(fr.total, fr.total + 1)[0].astype(np.float64)
                 half = rope // 2
-                zb = (frame_rows[:, :half] + 1j * frame_rows[:, half:]) * (back[:half] - 1j * back[half:])
-                za = true_rows[:, :half] + 1j * true_rows[:, half:]
-                return float(np.max(np.abs(np.angle(zb * np.conj(za)))))
+                firsts = np.array([im.first for im in fr.images])
+                savings = np.array([im.saving for im in fr.images])
+
+                def z(table_rows: Any) -> Any:
+                    r = np.asarray(table_rows, dtype=np.float64)
+                    return r[..., :half] + 1j * r[..., half:]
+
+                def model(at: Any, written_by: Any) -> Any:  # at: positions (m, 3); written_by: slot deciding held
+                    held = firsts[None, :] <= written_by[:, None]
+                    zb = z(vision.frame_rows(at + (held * savings).sum(1)[:, None]))
+                    for k in range(len(firsts)):
+                        zb[~held[:, k]] *= z(vision.read_rows(int(savings[k]), int(savings[k]) + 1)[0])
+                    zb *= np.conj(z(vision.read_rows(fr.total, fr.total + 1)[0]))
+                    return np.abs(np.angle(zb * np.conj(z(vision.frame_rows(at)))))
+
+                tp = fr.true_positions(0, n)
+                slot_err = model(tp, np.arange(n))
+                starts = np.arange(0, n, v_frame.BLOCK)
+                block_err = model(tp[starts], starts + v_frame.BLOCK - 1)  # a block's key: its last writer's frame
+                out: dict[str, Any] = {"positions": [int(tp.min()), int(tp.max() + fr.total)]}
+                cuts = [0, *firsts.tolist(), n]
+                for k, (lo, hi) in enumerate(itertools.pairwise(cuts)):
+                    part = "before image 1" if k == 0 else f"from image {k}"
+                    out[f"keys' angle, {part}"] = float(slot_err[lo:hi].max()) if hi > lo else 0.0
+                    blo, bhi = lo // v_frame.BLOCK, hi // v_frame.BLOCK if hi < n else len(starts)
+                    out[f"block keys' angle, {part}"] = float(block_err[blo:bhi].max()) if bhi > blo else 0.0
+                theta = float(s.model.config.rope_theta)
+                comp = vision.components
+                ours = np.angle(z(vision.frame_rows(tp)))
+                exact = tp[:, comp].astype(np.float64) * theta ** (-2.0 * np.arange(half) / rope)
+                scale = np.power(np.float32(theta), np.float32(-2.0 / rope), dtype=np.float32)
+                running = tp.astype(np.float32)  # one running angle per component, as llama.cpp keeps them
+                ref = np.empty((n, half), dtype=np.float64)
+                for i in range(half):
+                    ref[:, i] = running[:, comp[i]]
+                    running = (running * scale).astype(np.float32)
+
+                def gap(x: Any, y: Any) -> float:
+                    return float(np.max(np.abs(np.angle(np.exp(1j * (x - y))))))
+
+                out["table against float64"] = gap(ours, exact)
+                out["table against llama.cpp's float32 angles"] = gap(ours, ref)
+                return out
 
             def run_mode(
                 mode: str,
@@ -383,7 +463,7 @@ def main() -> int:
                 split: int = 0,
                 prompt: list[int] = prompt,
                 n: int = n,
-                bound: list[float] = bound,
+                angle_report: dict[str, Any] = angle_report,
             ) -> dict[str, Any]:
                 runner.forget()
                 runner.mode, runner.control = mode, control
@@ -402,7 +482,7 @@ def main() -> int:
                         run_prompt(prompt)
                     total = runner.frame.total
                     if mode == "production" and not control:
-                        bound[0] = angle_bound(n)
+                        angle_report.update(angles(n))
                     if mode == "production":
                         vision.rotate(0, n, -total)  # back to llama.cpp's positions
                     return state(n)
@@ -410,13 +490,17 @@ def main() -> int:
                     runner.mode, runner.control = "production", ""
 
             first_image = next(i for i, t in enumerate(prompt) if t >= v_request.IDENTITY_BASE)
+            firsts = tuple(
+                i for i, t in enumerate(prompt) if t >= v_request.IDENTITY_BASE and (i == 0 or prompt[i - 1] != t)
+            )
             a = run_mode("true")
             a2 = run_mode("true", split=max(1, first_image // 2))
             base = compare_states(a, a2)
-            out: dict[str, Any] = {"prompt": args.state_prompt, "tokens": n, "A in other calls": base}
+            out: dict[str, Any] = {"prompt": args.state_prompt, "tokens": n, "images at": list(firsts)}
+            out["A in other calls"] = base
             print("A in other calls:", json.dumps(base))
             for control in ("", "pad rows", "no rotation", "swap", "plain rows"):
-                got = compare_states(a, run_mode("production", control), first_image)
+                got = compare_states(a, run_mode("production", control), firsts)
                 first_ok = (
                     got["first keys other max|d|"] == 0
                     and got["first keys rotated worst slot"] <= 1e-3
@@ -429,7 +513,7 @@ def main() -> int:
                 v0 = {"keys": 1.27, "block keys": 1.47, "mtp keys": 1.09}
                 got["deeper within 1.2x V0's ratios"] = all(got["ratios"].get(f, 0.0) <= 1.2 * r for f, r in v0.items())
                 if not control:
-                    got["angle bound"] = bound[0]
+                    got["angles"] = dict(angle_report)
                 out[control or "B"] = got
                 expect = "PASS" if not control else "FAIL"
                 print(
