@@ -4,9 +4,11 @@ Status: plan, 2026-12-10; all nine decisions of section 13 answered by 2026-12-1
 (sections 15–19): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B and Qwen3.8-Flash-Next, one session, held to
 the state gate as decision 8 restated it. V5 done on 2026-12-12 (section 20): images at the production flags,
 `--sessions N --batch-verify`; with `--mmproj` the sessions' positions fall below the native context on Flash-Next
-and Qwen4 `UD-Q8_K_XL`, accepted and documented (decision 9). Without `--mmproj` a server refuses media parts with
-a 400 (since V2). Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8),
-section 13 the decisions, sections 15–20 the results.
+and Qwen4 `UD-Q8_K_XL`, accepted and documented (decision 9). V6's checks passed on 2026-12-12 (section 21): a
+prompt that does not extend what a session holds resumes from a checkpoint with images held, its keys turned to the
+frame; one reading is the maintainer's (21.4). Without `--mmproj` a server refuses media parts with a 400 (since V2).
+Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8), section 13 the decisions, sections
+15–21 the results.
 
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
@@ -566,7 +568,7 @@ backed for the image (9.3).
 | V3. Qwen4, one session (done, section 18) | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do), the image that spans three prefill calls included. Proof of section 8 on the three files. Build time and disk of the vision set stated. |
 | V4. Flash-Next, one session (done, section 19) | The same for Flash-Next `UD-Q4_K_XL`, copied, not shared, where it differs. | As V3, on Flash-Next, with its largest multi-call reference (section 7). |
 | V5. Sessions (done, section 20; decision 9) | The vision runner on `--sessions N --batch-verify` for both models. Admission counts image tokens. | An image request beside text requests: the text requests' lines equal those of the same run without the image request, as far as the decision of 2026-12-07 (docs/07, 8) allows. The image request's output equals V3's and V4's alone within the gate. First start at the production session counts under `FLOOR_GIB`. |
-| V6. Reuse | Identity ids through the engine, rotation back on reuse, a session taken over, checkpoints. | A second turn after an image runs only its new tokens. A turn that resumes from a checkpoint inside an image, or in the 3 tokens after it, gives the same output as a cold run, within the gate, with no second rotation. An edit before an image gives the same output as a cold run of the edited prompt, within the gate. A different image of the same size is never reused. |
+| V6. Reuse (checks passed, section 21; a reading wanted, 21.4) | Identity ids through the engine, rotation back on reuse, a session taken over, checkpoints. | A second turn after an image runs only its new tokens. A turn that resumes from a checkpoint inside an image, or in the 3 tokens after it, gives the same output as a cold run, within the gate, with no second rotation. An edit before an image gives the same output as a cold run of the edited prompt, within the gate. A different image of the same size is never reused. |
 | V7. Speed | Flash-style encoder attention if V1 calls for it. Embedding cache. Gufo's numbers on the same images, if a Gufo build is at hand. | Per-request medians stated beside totals, with dates and sources (rule 7). |
 | V8. Documents | README section, HANDOFF.md, website. | README covers `--mmproj` before any tag or push, and says that Flash-Next `UD-IQ4_XS` is no longer re-verified, and that with `--mmproj` the sessions' positions fall below the native context on Flash-Next and Qwen4 `UD-Q8_K_XL` (decision 9). |
 
@@ -2065,3 +2067,330 @@ nothing these servers run.
 - **Flash-Next's encode time** (19.7): 7.4 to 10.6 s at 4,096 tokens here, against 14.1 s in V4's check; 114 to 128 s
   at 16,384 tokens, against Qwen4's 109 s. Not looked into.
 - **Not V5's:** the items 18.7 gives V6 and V7.
+
+## 21. V6 results (2026-12-12)
+
+V6's checks passed on the three files, at the production flags and with one session. One reading is the
+maintainer's to give (21.4): on Flash-Next, an edit before an image moves two near-tie prompts further from the cold
+run than the rest of the check.
+- **Reuse with images** (`ugollm.vision_reuse`, 21.1): a prompt that does not extend what a session holds resumes
+  from a checkpoint, as text does, with the cached keys turned to the frame of the images before it. Until V6 it
+  started over whenever the state held an image (18.7).
+- **A second turn after an image runs only its new tokens** (21.5): at the server every later turn resumed past its
+  image's last token, 120 of 120 at the production flags and 42 of 42 with one session (0.23 to 0.53 s, against
+  1.2 to 19.8 s for the first turns). On V5's code, 4 of 7 third turns ran the image again.
+- **From a checkpoint inside an image or at the end of its stretch** (21.3): no image joins the frame again (no
+  second rotation), the logits are the cold run's bit for bit from the stretch end and within KL 4.4e-5 from inside
+  an image, within the gate. In a server no checkpoint lies inside an image (21.1).
+- **An edit before an image, and another image of the same size** (never reused), turn the keys back at the load:
+  within the gate on every file, and the state is what a round trip should leave, against a control with the same
+  calls, down to the first block's keys. On Flash-Next `board_4096`'s first token flips, a near tie in llama.cpp
+  itself (21.4).
+- **A side request, then the conversation again** jumps past the image; **another conversation** taking the session
+  over starts over, bit for bit a cold run.
+- **The proofs of section 8** (21.6): without `--mmproj` the replay is IDENTICAL to main's on the three files; with
+  `--mmproj` and image conversations beside it, IDENTICAL on the three (on `UD-Q8_K_XL` the first of two runs
+  differed in one request's draft counts, its text the same).
+
+### 21.1 What was built
+
+All in `ugollm.vision_reuse`, a package of its own for the reason V4's and V5's are (19.1, 20.1): Qwen4's vision key
+hashes every source of `ugollm.vision`, and the vision sets of V3 to V5 load unchanged. Nothing a server without
+`--mmproj` runs is changed, except the dispatch.
+- **`reuse`**: `Reusing`, the methods put before each vision runner's, and `Offsets`, its record.
+  - **The record.** A key is cached at llama.cpp's position plus an offset: the savings of the images the state held
+    when the key was written, plus every rotation since. The held prefix's keys are all at the frame's total (9.5).
+    So only positions outside the held prefix need a record, which a later prompt may still use: `Offsets` keeps
+    [lo, hi) ranges, each with its offset. The held prefix's offset is written for its positions whenever the state
+    leaves it: at `begin` of a prompt that does not extend what is held, and at a jump (a checkpoint loaded in the
+    middle of a prompt, `ugollm.runner.checkpoints.plan`).
+  - **A load** (`_load`, which replaces V3's, which refused a state holding an image): the frame becomes the
+    prompt's images whose first slot lies before the checkpoint, an image the checkpoint lies inside or just after
+    among them, so its remaining tokens' call rotates nothing again; the keys before the checkpoint are rotated,
+    range by range, by that frame's total less their recorded offset. That is section 9.5's rule ("the images
+    whose first slot is at L or beyond leave the list; the keys at 0 … L−1 are rotated back by the sum of their
+    D's") for one load, and forward where a jump passes images.
+  - **Nothing fails half way in `begin`.** `begin` runs outside both engines' error handling: a raise there would
+    stop the engine. So it first computes the base runner's plan for the prompt, reading only, and starts over when
+    a load would need an offset no record holds, a jump would start in the up to 3 tokens a stretch runs past its
+    last image (the image call there would run past the jump), an image's grid is not known, or a rotation would
+    reach a tile the session has not backed. A rotation that fails all the same forgets the state, and the request
+    ends at its first `feed` with the reason.
+  - **Checkpoints** stay as they are: one before or inside each prompt's last prefill call, and one every 256
+    generated tokens. An image call takes none, and a prompt's last call is text (the chat template puts at least
+    the assistant's tag after the last image's stretch). So in a server a load lands before an image or at the end
+    of an image's stretch, never inside an image or in a stretch's tail: the case of section 9.5 ("a turn that
+    re-sends it will often resume inside it") does not arise. The check takes a checkpoint inside an image itself,
+    as V6's row asks, and the pre-flight still refuses a jump into a stretch's tail.
+- **`runner`**: `ReuseVisionRunner`, `ReuseFlashVisionRunner`, `ReuseVisionSessionRunner` and
+  `ReuseFlashVisionSessionRunner`: `Reusing` before V3's, V4's and V5's runners.
+- **`serve`**: every server started with `--mmproj`. Each mode is the earlier step's server with the runner's class
+  changed: V5's (`ugollm.vision_sessions.serve`, made by its `make`) with `--sessions`, `--batch` or
+  `--batch-verify`; V4's (`ugollm.vision_flash.serve`, by its `make_runner`) for one Flash-Next session; V3's
+  (`ugollm.vision.serve`) for one Qwen4 session. Each refuses what its step refuses, with its messages.
+- **`server/serve.py`**: `--mmproj` goes to `ugollm.vision_reuse.serve`, in every mode.
+- **`tools/vision_check.py`** builds V6's runners, starts each `refs` prompt from a forgotten state (V3 to V5 started
+  each over), brings a prompt's pictures again to either runner as a request's media handler does, and has a new
+  check, `resume` (21.2).
+- **Tests (CPU),** `tests/test_vision_reuse.py`: `Offsets`; the real runner classes over a fake session and vision
+  model in which every cache position holds one integer, its offset: a write stamps the frame's total, a rotation
+  adds its shift. After every `begin` and `feed`, every held position must sit at the frame's total and the frame
+  must list the held tokens' images: a second turn after an image (nothing rotated), an edit before an image (back
+  and forward), a different image of the same size (never reused), a side request then the conversation again (a
+  jump), a jump into a stretch's tail (refused), a failed rotation (the request fails at its first `feed`), and 120
+  random requests (asserted: at least 20 loads at a start, 3 jumps and 10 loads that rotated). Also: each mode's
+  server equals its step's `main` line for line apart from the runner's class and its imports; the dispatch; the
+  classes' method order.
+
+### 21.2 The resume check
+
+`tools/vision_check.py resume`, on the runner a server with `--mmproj` runs (one session, or a session other than
+the first at production flags). Every prompt is fed as the engine feeds it, in slices of 4 chunks.
+
+**A. The reference prompts, resumed** (V0's seven, on each file). For each: a run at llama.cpp's positions with
+nothing rotated (A, the state check's), a cold run, then five variants. In each variant an earlier request leaves a
+checkpoint, then the reference prompt runs from it, then llama.cpp's 16 greedy tokens are fed one at a time. Each
+variant is held to the reference gate of V3 over its seven prompts (same top token on at least the text record's
+share less 5 points of the 112 positions, the mean log-probability difference at most twice the text record's), and
+each prompt's logits after the prompt are compared with the cold run's, with A's and, for the edit and the other
+image, with the control's (same top token, KL).
+- **At the stretch end:** the earlier request is the prompt up to the end of its last image's stretch (the image's
+  last token plus up to 3), then another question. The server's own checkpoint before that request's last call lies
+  there; the tool takes it there too. This is a second turn whose earlier turn the chat template re-renders.
+- **Inside an image:** the earlier request is the prompt itself, fed with a slice that ends in the middle of its
+  first image, where the tool takes a checkpoint (as `_checkpoint` takes them; a server takes none inside an image,
+  21.1); the request's other checkpoints are dropped, as if evicted.
+- **Text before the images** (the control): the earlier request is the prompt's system turn and a short text
+  question, with no image; the checkpoint lies where its user turn starts. The reference prompt then runs from there
+  as the next two variants do, the same calls, with nothing to rotate back.
+- **Edit before the images:** the earlier request had one more user message before the image's; the tool takes a
+  checkpoint where they part. The load rotates the keys before it back by the earlier request's frame total; the
+  images then join again.
+- **Another image:** in the earlier request the first image's place held another image of the same size (the image
+  mirrored: another identity, the same grid). Checkpoint as above.
+
+In every variant: where `begin` put the state (expected: the checkpoint), no image whose first slot lies before it
+may join the frame again (the "second rotation"), and the frame must hold every image of the prompt. The edit must
+rotate at its load, the control must not.
+
+The edit is also compared, down to the cached state, with what a rotation there and back should leave:
+- **the keys at the load,** before the checkpoint: as the earlier request wrote them before its images rotated
+  them, against the same keys after the load rotated them back. The never-rotated dimensions bit for bit; the
+  rotated dimensions within 1e-3 a slot and the block keys within 1e-6 a block, each plus the angle error the
+  float32 table's rows leave (decision 8, 18.3): the earlier request's images turned the keys by each image's saving
+  and the load turned them back by their sum, and with two images those rows do not cancel. The tool computes that
+  angle from the table's own rows and the rotations the earlier request logged. With one image it is 0.
+- **the state after the prompt,** against the control's (the same checkpoint, the same calls, only the keys before
+  the checkpoint taken there and back): in the first attention block (only layers without positions before it) every
+  key from the checkpoint on and the block keys of the blocks that start there bit for bit; before it, the lines
+  above; deeper, each family's rotated against never-rotated ratio within 1.2 times V0's (15.1), as the state check.
+
+**B. Conversations built here** (`HANDOFF.md`'s text, `shapes_512x512.png`):
+- **A side request, then the conversation again:** a conversation with 1,000 tokens of text, then the image, then a
+  question, 8 tokens generated; a short request sharing its system turn, 4 generated; then the conversation's next
+  turn. The plan starts over, runs the positions the side request overwrote, then jumps to the conversation's
+  checkpoint past the image: the keys before the jump are rotated forward by the image's saving. Against a cold
+  run: same top token, KL at most 1e-2 (V0's spread of A in other calls, 15.1).
+- **Another conversation takes the session over:** a conversation with an image held, then a request of another
+  conversation with another image: it starts over, bit for bit a cold run.
+- **The keys before an edit:** a conversation of 700 tokens of text, the image, a question; the tool takes a
+  checkpoint 400 tokens in and keeps the keys there before the image rotates them. Then the same conversation edited
+  50 tokens after the checkpoint: its load rotates the keys back by the image's saving. Those keys against the ones
+  kept, over every attention block and MTP: the never-rotated dimensions bit for bit, the rotated dimensions' worst
+  slot within 1e-3 and the block keys' worst block within 1e-6 (V0's lines for one round, 15.1). Controls that must
+  fail: the load's rotation skipped, and doubled.
+- **8 rounds** of that edit there and back (each round a rotation back at the load and forward at the image): the
+  same comparison after each, against V0's accumulation (15.1: 8 rounds of ±992 gave a worst slot of 1.2e-3 and
+  block keys of 1.2e-6 on Qwen4).
+
+### 21.3 The resume check's results
+
+`tools/vision_check.py` on the committed code (153e6a0), at the production flags (`--sessions 8` on Qwen4,
+`--sessions 4` on Flash-Next, on a session other than the first) and with one session, on the three files. The two
+runners gave the same numbers to the last digit printed; the tables are the production flags'. The checks of V3 to
+V5 (`refs`, `state`, `bitwise`, `reuse`) ran with V6's runners on 7982ab5 (production flags) and ff19f2b (one
+session) and gave V5's numbers: the references 111/112, 110/112, 112/112, the state gate met with every control
+failing, text bit for bit. Of the commits after them, ff19f2b changes only the resume check, and 153e6a0 brings a
+picture again to a prompt where neither the registry nor the runner keeps it: a case those checks never met (an
+image call without its picture raises, and they passed), so they were not run again.
+
+**A. The reference prompts, resumed:** same top token as llama.cpp at how many of 112 positions, the mean
+log-probability difference, and the largest KL to the cold run's logits after the prompt. The gate is 103 of 112
+and 0.084 on Flash-Next, 102 and 0.22 on `UD-Q4_K_XL`, 103 and 0.11 on `UD-Q8_K_XL`: every variant is within it on
+every file.
+
+| File | Cold | At the stretch end | Inside an image | Text before (control) | Edit before | Another image |
+|---|---|---|---|---|---|---|
+| Flash-Next `UD-Q4_K_XL` | 111, 0.021 | 111, 0.021, KL 0 | 111, 0.023, KL ≤ 1.4e-5 | 111, 0.019, KL ≤ 4.0e-2 | 110, 0.036, KL ≤ 3.4e-1 | 110, 0.036, KL ≤ 3.4e-1 |
+| Qwen4 `UD-Q4_K_XL` | 110, 0.031 | 110, 0.031, KL 0 | 110, 0.027, KL ≤ 4.4e-5 | 108, 0.041, KL ≤ 7.0e-6 | 108, 0.036, KL ≤ 1.6e-5 | 108, 0.036, KL ≤ 1.6e-5 |
+| Qwen4 `UD-Q8_K_XL` | 112, 0.011 | 112, 0.011, KL 0 | 111, 0.020, KL ≤ 4.4e-5 | 112, 0.011, KL 0 | 109, 0.033, KL ≤ 1.5e-5 | 110, 0.026, KL ≤ 1.5e-5 |
+
+- **No second rotation, the state where expected:** every row starts at its checkpoint, no image whose first slot
+  lies before it joins the frame again, and the frame holds every image of the prompt.
+
+| File | Rows as expected | Starts at the checkpoint | Images joined again | Loads that rotated (edit / another / control) |
+|---|---|---|---|---|
+| Flash-Next `UD-Q4_K_XL` | 35 of 35 | 35 of 35 | 0 | 7 / 7 / 0 of 7 |
+| Qwen4 `UD-Q4_K_XL` | 35 of 35 | 35 of 35 | 0 | 7 / 7 / 0 of 7 |
+| Qwen4 `UD-Q8_K_XL` | 35 of 35 | 35 of 35 | 0 | 7 / 7 / 0 of 7 |
+
+- **At the stretch end** (a second turn) and **inside an image:** the logits equal the cold run's bit for bit at
+  the stretch end on every prompt, and within KL 4.4e-5 from inside an image (whose calls differ from the cold
+  run's). Nothing rotates: the load lists the images before the checkpoint and the keys are already at their total.
+- **An edit before the images** and **another image of the same size** rotate the keys before the checkpoint back
+  at the load, then forward as the images join again. The two give the same logits: the earlier requests' images
+  have the same savings, so the keys before the checkpoint are the same. The other image is never reused: the
+  reference prompt starts at or before its first image, and every one of its images joins after the load.
+- **The state, against the control:**
+
+  | File | Edit: keys at the load, worst slot / block (two_images: + angle) | Against the control: from the checkpoint | before it | deeper ratios (keys, block, mtp, mtp block) |
+  |---|---|---|---|---|
+  | Flash-Next `UD-Q4_K_XL` | 4.4e-4 / 3.2e-6 (angle 8.9e-6) | bit for bit | 3.8e-4 / 2.6e-6 | 0.85, 1.38, 6.77, 1.25 |
+  | Qwen4 `UD-Q4_K_XL` | 4.2e-4 / 2.2e-6 (angle 8.9e-6) | bit for bit | 4.2e-4 / 1.1e-6 | 1.16, 1.36, 1.12, 1.33 |
+  | Qwen4 `UD-Q8_K_XL` | 4.2e-4 / 2.2e-6 (angle 8.9e-6) | bit for bit | 4.3e-4 / 1.0e-6 | 1.18, 1.50, 1.17, 1.20 |
+
+  - From the checkpoint on, the first attention block's keys and block keys are the control's bit for bit: the
+    calls are the same, only the keys before the checkpoint went there and back.
+  - Before it, the round trip's rounding: one image turns the keys by its saving and the load by its negation,
+    whose rows cancel (angle 0); `two_images` turns them by 240 and 56, and the load by −296, whose float32 rows
+    leave 8.9e-6 rad. Its block keys (2.2e-6 to 3.2e-6) are within 1e-6 plus that angle (decision 8, 18.3), not
+    within V0's fixed 1e-6. The resume check applied V0's fixed lines on its first run and missed there on the
+    three files; it now applies the restated lines, as the state check does.
+  - Deeper, each family's ratio is within 1.2 times V0's (Flash-Next's MTP keys: 6.77 against 7.3).
+
+**B. Conversations built here:**
+
+| File | Side request then the conversation: run, KL | Taken over | Keys before an edit: worst slot / block | skipped / doubled worst slot | 8 rounds: worst slot / RMS / block, KL |
+|---|---|---|---|---|---|
+| Flash-Next `UD-Q4_K_XL` | 116 of 1358, 1.4e-3 | bit for bit | 2.8e-4 / 1.1e-7 | 0.96 / 0.96 | 1.7e-3 / 1.8e-4 / 8.5e-7, 9.0e-3 |
+| Qwen4 `UD-Q4_K_XL` | 83 of 1327, 6.9e-3 | bit for bit | 2.7e-4 / 1.2e-7 | 0.92 / 0.92 | 1.4e-3 / 1.6e-4 / 8.6e-7, 2.1e-6 |
+| Qwen4 `UD-Q8_K_XL` | 83 of 1327, 2.5e-5 | bit for bit | 2.6e-4 / 1.1e-7 | 0.92 / 0.92 | 1.8e-3 / 1.7e-4 / 8.3e-7, 9.9e-6 |
+
+- **A side request, then the conversation again:** the plan runs the positions the side request overwrote and jumps
+  past the image, rotating the keys before the jump forward by the image's saving: 83 to 116 positions run of 1,327
+  to 1,358, same top token as the cold run, KL 2.5e-5 to 6.9e-3 (line: 1e-2). That line cannot see a wrong
+  rotation: on Qwen4 the edit's controls below, with the rotation skipped or doubled, give KL 2.9e-6 to 1.2e-4. What
+  covers the jump's rotation is the CPU test (every held position at the frame's total after a jump) and the edit's
+  state check, through the same load (`_load`).
+- **Another conversation takes the session over:** it starts over, bit for bit a cold run.
+- **The keys before an edit:** within V0's lines for one round (worst slot 2.6e-4 to 2.8e-4, block keys 1.1e-7 to
+  1.2e-7, never-rotated dimensions bit for bit). The controls fail: with the load's rotation skipped or doubled the
+  worst slot is 0.92 to 0.96.
+- **8 rounds** there and back: the worst slot grows about linearly, to 1.4e-3 to 1.8e-3 after 8 rounds, against
+  V0's 1.1e-3 to 1.2e-3 on its own prompt; the RMS (1.6e-4 to 1.8e-4) and the block keys (8.3e-7 to 8.6e-7) are at
+  or under V0's (1.8e-4, 1.2e-6). After the eighth round: same top token as the cold run, KL 2.1e-6 to 9.0e-3.
+  Measured, not gated (V0's lines are for one round).
+
+### 21.4 Two near ties on Flash-Next
+
+On Flash-Next, an edit before the images moves two prompts' logits further from the cold run's than anything else in
+the check, and flips `board_4096`'s first token. These are the prompts whose first token is a near tie in llama.cpp
+itself (19.2): 0.64 against 0.35 on `board_4096`, 0.59 against 0.40 on `bars_4x3`. On Qwen4 the same prompts' first
+tokens have p ≈ 1.0 and every KL to the cold run is at most 4.4e-5.
+
+| Flash-Next, KL of the logits after the prompt | `board_4096` | `bars_4x3` | the five other prompts |
+|---|---:|---:|---:|
+| The cold run against A (llama.cpp's positions, nothing rotated): the frame shift's own effect | 0.050 | 0.028 | ≤ 2.6e-3 |
+| The control against the cold run: the same tokens, other calls, nothing rotated | 0.040 | 1.4e-3 | ≤ 1.5e-3 |
+| The edit against the control: only the keys before the checkpoint taken there and back | 0.158 (top flips) | 0.191 | ≤ 3.3e-4 |
+| The edit against the cold run | 0.342 (top flips) | 0.157 | ≤ 3.0e-3 |
+
+- **The state is what a round trip should leave** (21.3): the keys from the checkpoint on bit for bit the
+  control's, those before it within the round trip's rounding (relative 3.4e-4 at the worst slot, 9.1e-8 a block on
+  `board_4096`), and the deeper blocks within V0's ratios. So the difference grows downstream of the keys, at a
+  near tie; inferred, not traced to a layer.
+- **The 16 positions:** the edit agrees with llama.cpp at 15 of 16 on both prompts (the cold run: 16 and 15), and
+  each variant is within the gate.
+- **KL to the cold run follows the prompt more than the keys' error:** in B, Flash-Next's built conversation with
+  the load's rotation skipped (keys off by 0.96) gives KL 1.0e-2 to its cold run, under the correct edit's 0.16 and
+  0.19 here. So no KL line separates a wrong rotation from a near tie; the state check does (21.3).
+- **What would remove it,** not built: a load that would rotate keys back starts over instead. An edit before an
+  image would then equal the cold run bit for bit, at the cost of running again every token before the edit.
+
+### 21.5 At the server
+
+**One session** (`--mmproj`, nothing else; the committed code, 153e6a0). A client holds seven conversations, one
+after another, one per reference prompt: the prompt (16 tokens), then two more user turns (8 tokens each) with the
+replies in the history, as a chat client sends them. Then, alone, the 16-token `shapes_64` request.
+
+| File | First turns: llama.cpp's 16 tokens | Later turns: cached past the last image token | First turn / later turns | 16-token request |
+|---|---|---|---|---|
+| Flash-Next `UD-Q4_K_XL` | 6 of 7 | 14 of 14 | 1.8–19.8 s / 0.40–0.53 s | llama.cpp's |
+| Qwen4 `UD-Q4_K_XL` | 6 of 7 | 14 of 14 | 1.2–11.6 s / 0.23–0.36 s | llama.cpp's |
+| Qwen4 `UD-Q8_K_XL` | 5 of 7 | 14 of 14 | 1.4–11.8 s / 0.29–0.39 s | llama.cpp's |
+
+- **The first turns** are cold (0 cached). Each one that is not llama.cpp's 16 tokens parts from them at a near tie
+  in llama.cpp's own run: `bars_4x3`'s first token on Flash-Next (0.59 against 0.40, 20.2), `two_images`' sixth on
+  Qwen4 (0.77 against 0.23 in `UD-Q4_K_XL`'s record, the references' miss there, 18.2; 0.65 against 0.35 in
+  `UD-Q8_K_XL`'s) and `board_4096`'s ninth on `UD-Q8_K_XL` (0.58 against 0.42). Teacher-forced (the references),
+  `UD-Q8_K_XL` agrees at those positions; the server's decode takes the other token.
+- **Against V5's code** (a73b6db, `UD-Q8_K_XL`, the same client): the first turns' replies are the same, the two
+  misses included. V5's second turns extend what is held, as V6's do. Its third turns started over in 4 of 7
+  conversations, where the chat template re-renders the earlier turn, running the image again: 1.1 to 3.9 s against
+  V6's 0.35 to 0.37 s, which resume at the end of the image's stretch. One of those replies differs (`shapes_256`'s,
+  from the fifth token): V6 resumes past keys that the first turn's decoding wrote, which V5 prefilled again. Text
+  reuse on main resumes past decoded keys too (inferred as the cause, not traced).
+
+**At the production flags** (`--draft-temperature 1 --sessions 4 --batch-verify` on Flash-Next, `--sessions 8
+--batch-verify` on Qwen4): the agent replay (HANDOFF.md, 3.3) with the client's conversations beside it, six of the
+prompts (not `board_4096`), until the replay ends; then, alone, the 16-token request. The replay's request lines
+are compared with main's (V4's batch 1, as in 20.4).
+
+| File | Conversations beside | Later turns past the image | Replay's lines | 16-token request alone | Lowest free memory |
+|---|---|---|---|---|---|
+| Flash-Next `UD-Q4_K_XL` | 20, 60 requests | 40 of 40 | IDENTICAL | llama.cpp's, resumed at 112 | 12.3 GiB |
+| Qwen4 `UD-Q4_K_XL` | 20, 60 requests | 40 of 40 | IDENTICAL | llama.cpp's, resumed at 84 | 42.9 GiB |
+| Qwen4 `UD-Q8_K_XL`, first run | 20, 60 requests | 40 of 40 | one request's draft counts differ, its text the same | llama.cpp's, resumed at 84 | 29.4 GiB |
+| Qwen4 `UD-Q8_K_XL`, second run | 20, 60 requests | 40 of 40 | IDENTICAL | llama.cpp's, resumed at 84 | 29.0 GiB |
+
+- **Every request of the conversations takes one token** (`max_tokens` 1), so none decodes beside the replay, as in
+  20.4. Their first turns are llama.cpp's first token, except `bars_4x3`'s three on Flash-Next ("The", the near tie
+  the runner gives alone, 20.4). 12 first turns on Qwen4 and 5 on Flash-Next resumed from an earlier conversation's
+  state, as a repeated prompt does.
+- **`UD-Q8_K_XL`'s first run:** the replay's second request gave 366 tokens, as main's, and the third request's
+  prompt and cached tokens are main's, so its text is the same; its counts are not: 4 copied tokens against 1, 157
+  cycles against 158, 209 of 381 drafts accepted against 208 of 383. The rest of the replay is main's. Not traced;
+  the second run, on the same server code, is IDENTICAL. A request decoding alone takes C1's cycle with its copied
+  blocks, batched cycles when enough requests decode (`ugollm.sessions.qwen4_verify_engine`), so what else runs in
+  a round can move these counts (inferred).
+- **With the conversations decoding** (16 tokens, then 8; the first run of this kind), the replay's replies differed
+  from main's on the three files: from the first request on `UD-Q4_K_XL` (67 tokens against 71) and the second on
+  `UD-Q8_K_XL` and Flash-Next. Docs/07's decision 3 allows it: a request's rows round apart in batched cycles
+  beside decoding neighbours. Inferred as the cause, from the one-token runs being IDENTICAL. The later turns
+  resumed past the image there too, 40 of 40 on each file.
+- **The replay's rates** (per-request medians, reported, not gated): decode 55.4 tok/s on Flash-Next (main 57.1),
+  77.8 on `UD-Q4_K_XL` (83.0), 54.5 and 55.1 on `UD-Q8_K_XL` (55.6), the encodes beside it taking their turns.
+
+### 21.6 The proofs of section 8
+
+HANDOFF.md, 3.3, on 2026-12-12: the committed code (153e6a0) at production flags without `--mmproj`, the 8 greedy
+requests of `tools/agent_bench.py`, one server at a time, on V5's scratch program directories. Main's lines are V4's
+batch 1, as in 20.7.
+
+| File | Flags | Request lines |
+|---|---|---|
+| Flash-Next `UD-Q4_K_XL` | `--draft-temperature 1 --sessions 4 --batch-verify` | IDENTICAL |
+| Qwen4 `UD-Q4_K_XL` | `--sessions 8 --batch-verify` | IDENTICAL |
+| Qwen4 `UD-Q8_K_XL` | `--sessions 8 --batch-verify` | IDENTICAL |
+
+- **Saved sets:** every server, with or without `--mmproj`, loaded its base set and its batched set, and with
+  `--mmproj` its vision set (V4's and V3's keys): nothing was built.
+- **With `--mmproj`:** 21.5's replays with image conversations beside them, IDENTICAL to the same lines on the three
+  files (on `UD-Q8_K_XL` the second of two runs; the first differed in one request's draft counts).
+- **The goldens were not run.** They import neither `ugollm.server.serve` nor `ugollm.vision_reuse`; V6 changes
+  `server/serve.py` only under `--mmproj`. `tests/test_serve_gpu.py` was not run either.
+- **The CPU suite:** 494 passed, with ruff, the format check and mypy.
+- **Program sets:** no file under `src/ugollm/tg`, `src/ugollm/qwen4` or `src/ugollm/vision` changed, so every saved
+  set of V5 loads, the vision sets included: no rebuild at the next start.
+
+### 21.7 What V6 leaves
+
+- **The near ties of 21.4:** the maintainer's reading of "the same output as a cold run, within the gate".
+- **No server run turned keys at a load.** Every later turn resumed at the end of an image's stretch, where nothing
+  turns; loads that turn keys back (an edit) or forward (a jump) ran in the tool and the CPU tests only.
+- **Image requests that decode beside a request change its text**, as any decoding neighbour does (docs/07, decision
+  3): the replay with 16-token conversations beside it (21.5).
+- **Rounding that accumulates:** 8 edits there and back leave a worst slot of 1.4e-3 to 1.8e-3, growing about
+  linearly (21.3). Not gated. V0's 64 rounds gave 0.7% to 0.9%, the output still within its B runs' range (15.1).
+- **Not V6's:** the positions below the native context with `--mmproj` (decision 9), an encode stalling every session
+  (20.8, for V7), the image program's symbolic length (18.7, for V7).

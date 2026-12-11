@@ -480,7 +480,9 @@ Each is listed with where its details are.
     asked for the plan on 2026-12-10 and answered its nine decisions by 2026-12-12 (section 7 below). V0 to V5 are
     done (docs/08 sections 15–20, not pushed): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B and
     Flash-Next, with one session (`ugollm.vision`, `ugollm.vision_flash`) and at the production flags
-    (`ugollm.vision_sessions`). The README does not cover it yet (V8). V6 starts when the maintainer says so.
+    (`ugollm.vision_sessions`). V6's checks passed (section 21, not pushed): every `--mmproj` server goes through
+    `ugollm.vision_reuse`, whose prompts resume from checkpoints with images held. A reading of its Flash-Next near
+    ties is the maintainer's (21.4). The README does not cover vision yet (V8).
     Structured output and other new phases are not started: ask before starting one.
 
 ## 7. Decisions already made: don't re-propose these
@@ -540,7 +542,8 @@ Each is listed with where its details are.
 ## 9. Documents
 
 - **Current:** README.md (user documentation and current numbers); this file; AGENTS.md; `tools/site/README.md`.
-- **Plan:** docs/08 (vision): analysis, design, steps V0–V8 and its decisions, all answered; V0–V5 done.
+- **Plan:** docs/08 (vision): analysis, design, steps V0–V8 and its decisions, all answered; V0–V5 done, V6's checks
+  passed.
 - **Dated logs:** docs/04 (Flash-Next), docs/05 (Qwen4), docs/06 (Qwen4's own code) and docs/07 (concurrent
   requests).
   - Each step's section is dated, and later sections supersede earlier numbers.
