@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Step V3's checks of docs/08-vision.md on Qwen4-35B-A3B: images through the runner a server with `--mmproj` runs.
+"""Steps V3 and V4 of docs/08-vision.md, on Qwen4-35B-A3B and Qwen3.8-Flash-Next: images through the runner a server
+with `--mmproj` runs.
 
     tools/vision_check.py MODEL --program-cache DIR --out FILE.json [--mmproj FILE] [checks ...]
 
 The runner, its session and the vision parts are built as `ugollm serve MODEL --mmproj FILE` builds them
-(`ugollm.vision.serve`), on DIR, a scratch copy of the saved program directory: the session's own set must load
-from it (the tool stops before any call otherwise: a build takes 13 to 21 minutes); the vision set is built in
-DIR/vision on the first run and loaded by the next. The checks, in the order given:
+(`ugollm.vision.serve` for Qwen4-35B-A3B, `ugollm.vision_flash.serve` for Flash-Next), on DIR, a scratch copy of
+the saved program directory: the session's own set must load from it (the tool stops before any call otherwise: a
+build takes 13 to 21 minutes); the vision set is built in DIR/vision on the first run and loaded by the next. The
+checks, in the order given:
 
   refs      V0's references (tests/golden/vision/<file>.json, llama.cpp v1.1.1 on the CPU): each prompt fed as the
             engine feeds it, then llama.cpp's 16 greedy tokens fed one at a time (the decode program). At each of
@@ -34,9 +36,9 @@ DIR/vision on the first run and loaded by the next. The checks, in the order giv
 
 The gate (set from docs/05-qwen4-35b-a3b.md's text records against the same llama.cpp, before any image ran): on
 the 112 positions of a file's 7 prompts, the share of positions with llama.cpp's most likely token at least that of
-its text record less 5 points (UD-Q4_K_XL 107/112, UD-Q8_K_XL 108/112), and the mean log-probability difference at
-most twice its text record's (0.110 and 0.055). Run through tools/guard.sh with DEV=KFD+AMD, a FLOOR_GIB, and a scratch
-CACHEDB.
+its text record less 5 points (Qwen4 UD-Q4_K_XL 107/112, UD-Q8_K_XL 108/112, Flash-Next UD-Q4_K_XL 108/112), and the
+mean log-probability difference at most twice its text record's (0.110, 0.055 and 0.0418). Run through
+tools/guard.sh with DEV=KFD+AMD, a FLOOR_GIB, and a scratch CACHEDB.
 """
 
 from __future__ import annotations
@@ -55,6 +57,13 @@ GOLDEN = REPO / "tests" / "golden" / "vision"
 TEXT_GATE = {  # docs/05: same top token, mean |log-probability difference| of the text records against llama.cpp
     "qwen4-35b-a3b-ud-q4_k_xl": (107 / 112, 0.110),  # re-captured after the Q6_K kernel (section 12)
     "qwen4-35b-a3b-ud-q8_k_xl": (108 / 112, 0.055),  # section 14
+    # docs/05, Q1: Flash-Next's stored record against llama.cpp v1.1.1 (set for V4 before any image ran on it)
+    "qwen3.8-flash-next-ud-q4_k_xl": (108 / 112, 0.0418),
+}
+# the state check's deeper line where A in other calls is bit for bit A: V0's "A in other calls" (docs/08, 15.1)
+V0_RATIOS = {
+    "qwen4": {"keys": 1.27, "block keys": 1.47, "mtp keys": 1.09},
+    "flash": {"keys": 1.01, "block keys": 1.23, "mtp keys": 6.1},
 }
 
 
@@ -81,7 +90,7 @@ def main() -> int:
     ap.add_argument("checks", nargs="*", default=["refs", "state", "bitwise", "reuse"])
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
-    os.environ.setdefault("JITBEAM", "2")  # as ugollm.qwen4.serve sets it before tinygrad loads (it is in the key)
+    os.environ.setdefault("JITBEAM", "2")  # as both models' servers set it before tinygrad loads (it is in the key)
 
     from ugollm.weights.resolve import find_model
 
@@ -97,21 +106,37 @@ def main() -> int:
     device.configure(None)
     import numpy as np
 
+    from ugollm import qwen4
     from ugollm.qwen4.serve import CHUNK, COPY, DRAFTS, EXTEND
     from ugollm.qwen4.tg.tokenizer import Qwen4Tokenizer
     from ugollm.runner.checkpoints import CHECKPOINTS
+    from ugollm.server import serve as base_serve
     from ugollm.tg import synchronize
+    from ugollm.tg.tokenizer import GGUFTokenizer
     from ugollm.vision import frame as v_frame
     from ugollm.vision import image as v_image
     from ugollm.vision import request as v_request
     from ugollm.vision.runner import VisionRunner
+    from ugollm.vision_flash import serve as flash_serve
+    from ugollm.vision_flash.runner import FlashVisionRunner
     from ugollm.weights import gguf
+
+    flash = not qwen4.handles(path)  # Qwen3.8-Flash-Next (ugollm.vision_flash)
+    if flash:  # the arguments `ugollm serve MODEL --mmproj FILE --program-cache DIR` has, for its refusals and runner
+        serve_parser = argparse.ArgumentParser()
+        base_serve.add_parser(serve_parser.add_subparsers())
+        serve_args = serve_parser.parse_args(
+            ["serve", str(path), "--mmproj", str(mmproj), "--program-cache", str(args.program_cache)]
+        )
+        why = flash_serve.refusal(serve_args, path)
+        if why is not None:
+            raise SystemExit(why)
 
     kv = gguf.read(path, header_only=True).kv
     context = int(kv[f"{kv['general.architecture']}.context_length"])
     results: dict[str, Any] = {"model": path.name, "mmproj": mmproj.name, "date": time.strftime("%Y-%m-%d")}
 
-    class Runner(VisionRunner):
+    class Runner(FlashVisionRunner if flash else VisionRunner):  # type: ignore[misc]
         """The production runner, with the switches the state check and its controls need."""
 
         mode = "production"  # "true": A, llama.cpp's positions in every call and no rotation
@@ -190,17 +215,20 @@ def main() -> int:
         return np.asarray(logits[0])
 
     t0 = time.perf_counter()
-    runner = Runner(
-        path,
-        context,
-        chunk=CHUNK,
-        speculative=DRAFTS,
-        checkpoints=CHECKPOINTS,
-        copy=COPY,
-        programs=args.program_cache,
-        extend=EXTEND,
-        yarn=None,
-    )
+    if flash:
+        runner = flash_serve.make_runner(serve_args, path, cls=Runner)
+    else:
+        runner = Runner(
+            path,
+            context,
+            chunk=CHUNK,
+            speculative=DRAFTS,
+            checkpoints=CHECKPOINTS,
+            copy=COPY,
+            programs=args.program_cache,
+            extend=EXTEND,
+            yarn=None,
+        )
     s = runner.session
     if not s.programs.restored:
         print(f"STOP: the session's programs were not restored ({s.programs.note}); nothing was run")
@@ -210,8 +238,15 @@ def main() -> int:
         f"{len(s.programs.loaded)} programs from {s.programs.path}",
     )
     runner.warmup()
-    tokenizer = Qwen4Tokenizer(runner.kv)
+    tokenizer: Any = GGUFTokenizer(runner.kv) if flash else Qwen4Tokenizer(runner.kv)
     pad = tokenizer.special_tokens[v_request.IMAGE_PAD]
+
+    def ordinary(text: str) -> list[int]:
+        """`text`'s tokens with no special token read in it."""
+        if flash:
+            return list(tokenizer._tok._encode_sentence(text))
+        return list(tokenizer.encode_ordinary(text))
+
     t1 = time.perf_counter()
     vision = runner.attach(mmproj, args.program_cache / "vision", pad)
     made = vision.programs
@@ -251,10 +286,10 @@ def main() -> int:
         of this repository's documents, ending off the 4-slot grid; landscape_1024's image (1,024 tokens); text
         enough for the next image to start a stretch of its own; shapes_256's image (256 tokens); a question."""
         special = tokenizer.special_tokens
-        head = tokenizer.encode("<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n")
-        docs = tokenizer.encode_ordinary(
-            "\n\n".join((REPO / f).read_text() for f in ("HANDOFF.md", "AGENTS.md", "docs/08-vision.md"))
-        )
+        rendered = record["prompts"]["two_images"]["text"]  # the model's own chat format, as llama.cpp rendered it
+        user, ask = "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n"
+        head = tokenizer.encode(rendered[: rendered.index(user) + len(user)])
+        docs = ordinary("\n\n".join((REPO / f).read_text() for f in ("HANDOFF.md", "AGENTS.md", "docs/08-vision.md")))
         take = 16_500
         while (len(head) + take + 1) % v_frame.BLOCK != 2:
             take += 1
@@ -262,13 +297,13 @@ def main() -> int:
             raise SystemExit(f"the long layout needs {take} tokens of documents, not {len(docs)}")
         files = [record["prompts"][k]["images"][0] for k in ("landscape_1024", "shapes_256")]
         pictures = [v_image.prepare((GOLDEN / "images" / im["file"]).read_bytes()) for im in files]
-        between = tokenizer.encode_ordinary(
+        between = ordinary(
             "\nThe picture above and the one below are two of the project's test images, drawn for its vision "
             "checks. Read the documents first, then look at both pictures.\n"
         )
         tail = tokenizer.encode(
-            "\nHow do the two pictures differ, and what do they have to do with the documents above?<|im_end|>\n"
-            "<|im_start|>assistant\n<think>"
+            "\nHow do the two pictures differ, and what do they have to do with the documents above?"
+            + rendered[rendered.rindex(ask) :]
         )
         ids = head + docs[:take]
         for k, pic in enumerate(pictures):
@@ -551,7 +586,7 @@ def main() -> int:
                 reference = ang["at the frame's positions: table against llama.cpp's float32 angles"]
                 under_reference = predicted <= reference
                 first_ok = got["first keys other max|d|"] == 0 and within and under_reference
-                v0 = {"keys": 1.27, "block keys": 1.47, "mtp keys": 1.09}
+                v0 = V0_RATIOS["flash" if flash else "qwen4"]
                 baseline = base["ratios"] if any(base["ratios"].values()) else v0
                 deep_ok = all(v <= 1.2 * baseline[f] for f, v in got["ratios"].items() if f in baseline)
                 got["deeper baseline"] = "A in other calls" if baseline is not v0 else "V0's (15.1)"
