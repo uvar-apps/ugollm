@@ -14,16 +14,17 @@ DIR/vision on the first run and loaded by the next. The checks, in the order giv
             probabilities of llama.cpp's token. Compared with the gate below.
   state     the frame shift on an image prompt, against a run with llama.cpp's own positions: "A" makes the same
             calls with every call's rotary rows written at llama.cpp's positions and no rotation; the production
-            run ("B") is rotated back by the frame's total afterwards. In the first attention block (only layers
-            without positions before it) the dimensions never rotated must be equal bit for bit and the rotated
-            ones within 1e-3 at every slot, the block keys within 1e-6 at every block; deeper, each family's
-            rotated/never-rotated ratio within 1.2x that of A against A in other calls (section 15.1). Controls
-            that must fail it: image rows left as `<|image_pad|>`'s embedding, the past not rotated, rows and
-            columns swapped, image tokens at their slots' plain rows. The first block is also given per segment
-            (cut at each image's first slot), beside the angle error each segment's keys should have from the
-            float32 table's rounding (computed from the table), and the table's own difference from float64 and
-            from llama.cpp's float32 angles. `--state-prompt long`: over 16,384 slots of documents, an image,
-            text, a second image (section 18.3).
+            run ("B") is rotated back by the frame's total afterwards. The gate (section 15.1, its rotated lines
+            restated on 2026-12-11, section 18.3): in the first attention block (only layers without positions
+            before it) the dimensions never rotated equal bit for bit; in each segment of the prompt (cut at each
+            image's first slot) every slot's rotated dimensions within 1e-3 and every block key within 1e-6, each
+            plus the angle error the float32 table's rounding gives it, computed by replaying B's writes and
+            rotations on the table's rows; and that angle under the table's own difference from llama.cpp's
+            float32 angles at the same positions. Deeper, each family's rotated/never-rotated ratio within 1.2x
+            that of A against A in other calls, or of V0's where A in other calls is bit for bit A. Controls that
+            must fail it: image rows left as `<|image_pad|>`'s embedding, the past not rotated, rows and columns
+            swapped, image tokens at their slots' plain rows. `--state-prompt long`: over 16,384 slots of
+            documents, an image, text, a second image (section 18.3).
   bitwise   a text-only call through the image program against the session's own program (a symbolic call of
             the same length): logits and caches compared bit for bit (section 14).
   reuse     after an image request: a text request that shares its first tokens equals a cold run bit for bit
@@ -115,13 +116,29 @@ def main() -> int:
 
         mode = "production"  # "true": A, llama.cpp's positions in every call and no rotation
         control = ""  # "pad rows", "no rotation", "swap", "plain rows"
+        # while not None, what the calls write and turn, in order: ("write", lo, hi, block lo, frame total) for the
+        # keys of slots lo .. hi - 1 and the block keys of the blocks that start in block lo .. hi - 1, written at
+        # llama.cpp's positions plus that total; ("rotate", lo, hi, d) as VisionModel.rotate
+        log: list[tuple[Any, ...]] | None = None
 
         def _image_call(self, a: int, b: int) -> Any:
+            before = self.frame.total
             if self.mode == "production" and not self.control:
-                return super()._image_call(a, b)
-            return image_call_variant(self, a, b)
+                out = super()._image_call(a, b)
+            else:
+                out = image_call_variant(self, a, b)
+            if self.log is not None:
+                if self.frame.total != before:
+                    self.log.append(("rotate", 0, a, self.frame.total - before))
+                self.log.append(("write", a, b, a // v_frame.BLOCK * v_frame.BLOCK, self.frame.total))
+            return out
 
         def _run_prompt(self, ids: list[int], following: int | None, final: bool) -> Any:
+            if self.log is not None:
+                here = len(self.tokens)
+                self.log.append(
+                    ("write", here, here + len(ids), here // v_frame.BLOCK * v_frame.BLOCK, self.frame.total)
+                )
             if self.mode != "true" or not self.frame.total:
                 return super()._run_prompt(ids, following, final)
             # A: text after an image at llama.cpp's positions, slot - total: those rows for this stretch and the
@@ -403,37 +420,42 @@ def main() -> int:
 
             angle_report: dict[str, Any] = {}
 
-            def angles(n: int) -> dict[str, Any]:
+            def angles(n: int, log: list[tuple[Any, ...]]) -> dict[str, Any]:
                 """After the production run, from the table's own float32 rows: the largest angle, per segment and
                 over the pairs, between where B's keys end up once rotated back to llama.cpp's positions and A's
-                rows. A key is written at its frame position at its call (llama.cpp's position plus the savings of
-                the images held by then), each later image turns it by its saving (rows 0 and D), and the check
-                turns it back by the frame's total (rows T and 0). Beside it, two yardsticks at A's positions: the
-                table's own angles against float64 (p times the frequency) and against llama.cpp's float32 angles
-                (ggml_mrope_cache_init's running product, ggml-cpu/ops.cpp:6351-6418, emulated)."""
+                rows. The run's writes and rotations (`Runner.log`) are replayed on the rows: a key holds the row
+                of its frame position when its call wrote it, times the row of each later rotation, times the
+                conjugate of the frame total's row (the check's rotation back). Beside it, two yardsticks at A's
+                positions: the table's own angles against float64 (p times the frequency) and against llama.cpp's
+                float32 angles (ggml_mrope_cache_init's running product, ggml-cpu/ops.cpp:6351-6418, emulated)."""
                 fr = runner.frame
                 half = rope // 2
-                firsts = np.array([im.first for im in fr.images])
-                savings = np.array([im.saving for im in fr.images])
+                firsts = [im.first for im in fr.images]
 
                 def z(table_rows: Any) -> Any:
                     r = np.asarray(table_rows, dtype=np.float64)
                     return r[..., :half] + 1j * r[..., half:]
 
-                def model(at: Any, written_by: Any) -> Any:  # at: positions (m, 3); written_by: slot deciding held
-                    held = firsts[None, :] <= written_by[:, None]
-                    zb = z(vision.frame_rows(at + (held * savings).sum(1)[:, None]))
-                    for k in range(len(firsts)):
-                        zb[~held[:, k]] *= z(vision.read_rows(int(savings[k]), int(savings[k]) + 1)[0])
-                    zb *= np.conj(z(vision.read_rows(fr.total, fr.total + 1)[0]))
-                    return np.abs(np.angle(zb * np.conj(z(vision.frame_rows(at)))))
-
                 tp = fr.true_positions(0, n)
-                slot_err = model(tp, np.arange(n))
                 starts = np.arange(0, n, v_frame.BLOCK)
-                block_err = model(tp[starts], starts + v_frame.BLOCK - 1)  # a block's key: its last writer's frame
+                keys = np.zeros((n, half), dtype=np.complex128)
+                blocks = np.zeros((len(starts), half), dtype=np.complex128)
+                for event in log:
+                    if event[0] == "write":
+                        _, lo, hi, blo, total = event
+                        keys[lo:hi] = z(vision.frame_rows(tp[lo:hi] + total))
+                        chosen = (starts >= blo) & (starts < hi)
+                        blocks[chosen] = z(vision.frame_rows(tp[starts[chosen]] + total))
+                    else:
+                        _, lo, hi, d = event
+                        turn = z(vision.read_rows(d, d + 1)[0])
+                        keys[lo:hi] *= turn
+                        blocks[(starts >= lo) & (starts < hi)] *= turn
+                back = np.conj(z(vision.read_rows(fr.total, fr.total + 1)[0]))
+                slot_err = np.abs(np.angle(keys * back * np.conj(z(vision.frame_rows(tp)))))
+                block_err = np.abs(np.angle(blocks * back * np.conj(z(vision.frame_rows(tp[starts])))))
                 out: dict[str, Any] = {"positions": [int(tp.min()), int(tp.max() + fr.total)]}
-                cuts = [0, *firsts.tolist(), n]
+                cuts = [0, *firsts, n]
                 for k, (lo, hi) in enumerate(itertools.pairwise(cuts)):
                     part = "before image 1" if k == 0 else f"from image {k}"
                     out[f"keys' angle, {part}"] = float(slot_err[lo:hi].max()) if hi > lo else 0.0
@@ -441,20 +463,27 @@ def main() -> int:
                     out[f"block keys' angle, {part}"] = float(block_err[blo:bhi].max()) if bhi > blo else 0.0
                 theta = float(s.model.config.rope_theta)
                 comp = vision.components
-                ours = np.angle(z(vision.frame_rows(tp)))
-                exact = tp[:, comp].astype(np.float64) * theta ** (-2.0 * np.arange(half) / rope)
                 scale = np.power(np.float32(theta), np.float32(-2.0 / rope), dtype=np.float32)
-                running = tp.astype(np.float32)  # one running angle per component, as llama.cpp keeps them
-                ref = np.empty((n, half), dtype=np.float64)
-                for i in range(half):
-                    ref[:, i] = running[:, comp[i]]
-                    running = (running * scale).astype(np.float32)
 
                 def gap(x: Any, y: Any) -> float:
                     return float(np.max(np.abs(np.angle(np.exp(1j * (x - y))))))
 
-                out["table against float64"] = gap(ours, exact)
-                out["table against llama.cpp's float32 angles"] = gap(ours, ref)
+                def yardsticks(at: Any) -> tuple[float, float]:
+                    """At positions `at` (m, 3): the table's angles against float64 and against llama.cpp's."""
+                    ours = np.angle(z(vision.frame_rows(at)))
+                    exact = at[:, comp].astype(np.float64) * theta ** (-2.0 * np.arange(half) / rope)
+                    running = at.astype(np.float32)  # one running angle per component, as llama.cpp keeps them
+                    ref = np.empty((len(at), half), dtype=np.float64)
+                    for i in range(half):
+                        ref[:, i] = running[:, comp[i]]
+                        running = (running * scale).astype(np.float32)
+                    return gap(ours, exact), gap(ours, ref)
+
+                out["table against float64"], out["table against llama.cpp's float32 angles"] = yardsticks(tp)
+                framed = yardsticks(tp + fr.total)
+                out["at the frame's positions: table against float64"] = framed[0]
+                out["at the frame's positions: table against llama.cpp's float32 angles"] = framed[1]
+                out["one float32 ulp of the largest frame angle"] = float(np.spacing(np.float32(tp.max() + fr.total)))
                 return out
 
             def run_mode(
@@ -479,15 +508,17 @@ def main() -> int:
                             runner.feed(piece, prompt[end] if end < n else None)
                             fed = end
                     else:
+                        if mode == "production" and not control:
+                            runner.log = []
                         run_prompt(prompt)
                     total = runner.frame.total
-                    if mode == "production" and not control:
-                        angle_report.update(angles(n))
+                    if runner.log is not None:
+                        angle_report.update(angles(n, runner.log))
                     if mode == "production":
                         vision.rotate(0, n, -total)  # back to llama.cpp's positions
                     return state(n)
                 finally:
-                    runner.mode, runner.control = "production", ""
+                    runner.mode, runner.control, runner.log = "production", "", None
 
             first_image = next(i for i, t in enumerate(prompt) if t >= v_request.IDENTITY_BASE)
             firsts = tuple(
@@ -501,17 +532,35 @@ def main() -> int:
             print("A in other calls:", json.dumps(base))
             for control in ("", "pad rows", "no rotation", "swap", "plain rows"):
                 got = compare_states(a, run_mode("production", control), firsts)
-                first_ok = (
-                    got["first keys other max|d|"] == 0
-                    and got["first keys rotated worst slot"] <= 1e-3
+                # the gate (section 15.1, its rotated lines restated on 2026-12-11, section 18.3): in the first
+                # block the never-rotated dimensions equal; in each segment every slot's rotated dimensions within
+                # 1e-3 plus the angle the float32 table's rounding gives them, every block key within 1e-6 plus
+                # its own; and that angle under the table's own difference from llama.cpp's float32 angles. The
+                # controls are held to B's angles. Deeper: each family's ratio at most 1.2x that of A in other
+                # calls, or of V0's (15.1) where this prompt's A in other calls is bit for bit A
+                ang = angle_report
+                segments = ["before image 1", *[f"from image {k}" for k in range(1, len(firsts) + 1)]]
+                within = all(
+                    got[f"first keys rotated worst slot, {part}"] <= 1e-3 + ang[f"keys' angle, {part}"]
+                    and got.get(f"first block keys rotated worst block, {part}", 0.0)
+                    <= 1e-6 + ang[f"block keys' angle, {part}"]
+                    for part in segments
+                )
+                predicted = max(ang[f"{kind} angle, {part}"] for kind in ("keys'", "block keys'") for part in segments)
+                under_reference = predicted <= ang["table against llama.cpp's float32 angles"]
+                first_ok = got["first keys other max|d|"] == 0 and within and under_reference
+                v0 = {"keys": 1.27, "block keys": 1.47, "mtp keys": 1.09}
+                baseline = base["ratios"] if any(base["ratios"].values()) else v0
+                deep_ok = all(v <= 1.2 * baseline[f] for f, v in got["ratios"].items() if f in baseline)
+                got["deeper baseline"] = "A in other calls" if baseline is not v0 else "V0's (15.1)"
+                got["first block within the table's rounding"] = bool(within)
+                got["that rounding under the table's difference from llama.cpp"] = bool(under_reference)
+                got["passed"] = bool(first_ok and deep_ok)
+                # V0's fixed lines, as they were before the restatement
+                got["within V0's fixed lines (1e-3, 1e-6)"] = bool(
+                    got["first keys rotated worst slot"] <= 1e-3
                     and got.get("first block keys rotated worst block", 0.0) <= 1e-6
                 )
-                deep_ok = all(v <= 1.2 * max(base["ratios"].get(f, 0.0), 1e-9) for f, v in got["ratios"].items())
-                got["passed"] = bool(first_ok and deep_ok)
-                # the deeper blocks against V0's own "A in other calls" ratios (section 15.1: keys 1.27, block keys
-                # 1.47, MTP keys 1.09), for when this prompt's split leaves A bit for bit as it was
-                v0 = {"keys": 1.27, "block keys": 1.47, "mtp keys": 1.09}
-                got["deeper within 1.2x V0's ratios"] = all(got["ratios"].get(f, 0.0) <= 1.2 * r for f, r in v0.items())
                 if not control:
                     got["angles"] = dict(angle_report)
                 out[control or "B"] = got
