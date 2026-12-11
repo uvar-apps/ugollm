@@ -1,8 +1,8 @@
-"""Images with sessions (docs/08-vision.md, step V5): what `ugollm.vision_sessions.serve` refuses, its runners and
-sessions made as the production servers make them, the runners' classes and attributes, and what the runners and
-engines add: the vision programs' copies per session, the rotation's tiles, the prompt's embeddings dropped once fed,
-the encoder's memory found before the call that encodes, and the pictures of a request that never starts counted
-off."""
+"""Images with sessions (docs/08-vision.md, step V5): what `ugollm.vision_sessions.serve` refuses, the dispatch that
+hands it a server with `--mmproj` and sessions, its runners and sessions made as the production servers make them,
+the runners' classes and attributes, and what the runners and engines add: the vision programs' copies per session,
+the rotation's tiles, the prompt's embeddings dropped once fed, the encoder's memory found before the call that
+encodes, and the pictures of a request that never starts counted off."""
 
 from __future__ import annotations
 
@@ -88,6 +88,46 @@ def test_mmproj_with_sessions_refusals(tmp_path: Any, monkeypatch: pytest.Monkey
     monkeypatch.setattr(serve, "architecture", lambda path: "qwen35")
     other = why("--sessions", "4", "--batch-verify")
     assert other is not None and "Qwen4-35B-A3B and Qwen3.8-Flash-Next" in other
+
+
+def test_the_dispatch_sends_mmproj_with_sessions_to_vision_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With `--mmproj` and `--sessions`, `--batch` or `--batch-verify`, both models go to
+    `ugollm.vision_sessions.serve`; with `--mmproj` alone, as in V3 and V4; without it, to the production servers."""
+    from ugollm import qwen4
+    from ugollm.server import serve
+    from ugollm.sessions import flash_verify_serve, qwen4_verify_serve
+    from ugollm.vision import serve as vision_serve
+    from ugollm.vision_flash import serve as flash_vision_serve
+    from ugollm.vision_sessions import serve as vs_serve
+    from ugollm.weights import resolve
+
+    parser = _parser()
+    seen: list[str] = []
+    monkeypatch.setattr(resolve, "find_model", lambda name: Path(name))
+    monkeypatch.setattr(vs_serve, "main", lambda args, path: seen.append("sessions vision") or 0)
+    monkeypatch.setattr(vision_serve, "main", lambda args, path: seen.append("qwen4 vision") or 0)
+    monkeypatch.setattr(flash_vision_serve, "main", lambda args, path: seen.append("flash vision") or 0)
+    monkeypatch.setattr(qwen4_verify_serve, "main", lambda args, path: seen.append("qwen4 verify") or 0)
+    monkeypatch.setattr(flash_verify_serve, "main", lambda args, path: seen.append("flash verify") or 0)
+
+    def run(*argv: str) -> None:
+        assert serve.main(parser.parse_args(["serve", "model.gguf", *argv])) == 0
+
+    for handles in (True, False):
+        monkeypatch.setattr(qwen4, "handles", lambda path, h=handles: h)
+        run("--mmproj", "m.gguf", "--sessions", "4", "--batch-verify")
+        run("--mmproj", "m.gguf", "--sessions", "4")
+        run("--mmproj", "m.gguf", "--batch-verify")
+        run("--mmproj", "m.gguf")
+        run("--sessions", "4", "--batch-verify")
+    assert seen == [
+        *["sessions vision"] * 3,
+        "qwen4 vision",
+        "qwen4 verify",
+        *["sessions vision"] * 3,
+        "flash vision",
+        "flash verify",
+    ]
 
 
 class _Made(Exception):

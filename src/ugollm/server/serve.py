@@ -109,9 +109,13 @@ def main(args: argparse.Namespace) -> int:
         raise SystemExit(f"--sessions: at least 1, not {sessions}")
     if getattr(args, "batch", False) and getattr(args, "batch_verify", False):
         raise SystemExit("--batch and --batch-verify: one or the other")
-    if getattr(args, "mmproj", None):  # images through an mmproj file (docs/08-vision.md): Qwen4-35B-A3B's in
-        if qwen4.handles(path):  # ugollm.vision.serve, every other model's in ugollm.vision_flash.serve (Flash-Next)
-            from ugollm.vision import serve as vision_serve
+    if getattr(args, "mmproj", None):  # images through an mmproj file (docs/08-vision.md): with sessions in
+        if sessions > 1 or getattr(args, "batch", False) or getattr(args, "batch_verify", False):
+            from ugollm.vision_sessions import serve as sessions_vision_serve  # (both models, --batch-verify)
+
+            return sessions_vision_serve.main(args, path)
+        if qwen4.handles(path):  # ugollm.vision_sessions.serve; else Qwen4-35B-A3B's in ugollm.vision.serve, every
+            from ugollm.vision import serve as vision_serve  # other model's in ugollm.vision_flash.serve (Flash-Next)
 
             return vision_serve.main(args, path)
         from ugollm.vision_flash import serve as flash_vision_serve
