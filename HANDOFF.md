@@ -477,11 +477,11 @@ Each is listed with where its details are.
 10. **The website's social preview image** (`site/img/og.png`) must be uploaded by hand: GitHub repository Settings,
     General, Social preview. There is no API for it.
 11. **Vision** (images through the mmproj files) is planned in `docs/08-vision.md`, steps V0 to V8. The maintainer
-    asked for the plan on 2026-12-10 and answered its seven decisions by 2026-12-11 (section 7 below). V0 is done
-    (2026-12-11, docs/08 section 15): the frame-shift probe (`tools/vision_shift_probe.py`), the llama.cpp
-    references (`tools/vision_capture.py`, `tests/golden/vision/`) and the encoder stage dumps. No serving code is
-    built; V1 starts when the maintainer says so. Structured output and other new phases are not started: ask
-    before starting one.
+    asked for the plan on 2026-12-10 and answered its nine decisions by 2026-12-12 (section 7 below). V0 to V5 are
+    done (docs/08 sections 15–20, not pushed): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B and
+    Flash-Next, with one session (`ugollm.vision`, `ugollm.vision_flash`) and at the production flags
+    (`ugollm.vision_sessions`). The README does not cover it yet (V8). V6 starts when the maintainer says so.
+    Structured output and other new phases are not started: ask before starting one.
 
 ## 7. Decisions already made: don't re-propose these
 
@@ -508,7 +508,7 @@ Each is listed with where its details are.
 - **No CI on GitHub.** The one workflow (`pages.yml`) publishes the website, started by hand, and checks nothing.
 - **Free-threaded Python** is allowed only if measurements show the GIL limits host threads. Measure the
   single-threaded host cost first.
-- **Vision** (docs/08, section 13, decided 2026-12-10 and 11):
+- **Vision** (docs/08, section 13, decided 2026-12-10 to 12):
   - image positions use the frame shift (section 9.5): the keys cached before an image are rotated, and no
     existing program changes. If V0's probe fails, bring the results back before moving to separate positions;
   - images take 64 to 16,384 tokens each, the model's own bounds;
@@ -516,7 +516,10 @@ Each is listed with where its details are.
   - video is out of this phase;
   - `mmproj-BF16.gguf` is the file served and tested;
   - without `--mmproj`, image, video and audio parts get a 400 (a change to `server/app.py`, approved on its own);
-  - Flash-Next `UD-IQ4_XS` gets no vision work and no proofs, like the 27B.
+  - Flash-Next `UD-IQ4_XS` gets no vision work and no proofs, like the 27B;
+  - with `--mmproj` at the production flags, the vision parts take 2.0 to 4.0 GiB off the sessions' positions, which
+    leaves fewer than the native context on Flash-Next `UD-Q4_K_XL` and Qwen4 `UD-Q8_K_XL`: accepted and
+    documented, no arena sharing (docs/08, decision 9, 2026-12-12).
 
 ## 8. Releases, the website and GitHub
 
@@ -537,7 +540,7 @@ Each is listed with where its details are.
 ## 9. Documents
 
 - **Current:** README.md (user documentation and current numbers); this file; AGENTS.md; `tools/site/README.md`.
-- **Plan:** docs/08 (vision): analysis, design, steps V0–V8 and its decisions, all answered. Not built.
+- **Plan:** docs/08 (vision): analysis, design, steps V0–V8 and its decisions, all answered; V0–V5 done.
 - **Dated logs:** docs/04 (Flash-Next), docs/05 (Qwen4), docs/06 (Qwen4's own code) and docs/07 (concurrent
   requests).
   - Each step's section is dated, and later sections supersede earlier numbers.

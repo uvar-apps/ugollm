@@ -1,10 +1,11 @@
 # Vision: images through the mmproj files
 
-Status: plan, 2026-12-10; all eight decisions of section 13 answered by 2026-12-11. V0 to V4 done on 2026-12-11
+Status: plan, 2026-12-10; all nine decisions of section 13 answered by 2026-12-12. V0 to V4 done on 2026-12-11
 (sections 15–19): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B and Qwen3.8-Flash-Next, one session, held to
-the state gate as decision 8 restated it. V5's checks passed on 2026-12-12 (section 20): images at the production
-flags, `--sessions N --batch-verify`, with one finding for the maintainer (20.6). Without `--mmproj` a server refuses
-media parts with a 400 (since V2). Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8),
+the state gate as decision 8 restated it. V5 done on 2026-12-12 (section 20): images at the production flags,
+`--sessions N --batch-verify`; with `--mmproj` the sessions' positions fall below the native context on Flash-Next
+and Qwen4 `UD-Q8_K_XL`, accepted and documented (decision 9). Without `--mmproj` a server refuses media parts with
+a 400 (since V2). Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8),
 section 13 the decisions, sections 15–20 the results.
 
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
@@ -564,10 +565,10 @@ backed for the image (9.3).
 | V2. Preprocessing and requests (done, section 17) | Decoding, sizing, resize, patches, host tables. Image parts in messages, expansion of `<|image_pad|>`, identity ids, and the list of every place prompt ids reach (9.6). In a commit of its own, the 400 for media parts without `--mmproj` (decision 7, section 8). CPU tests. | Pixel-for-pixel agreement with llama.cpp's resize on unaligned images (or the gap measured and stated). No place indexes the vocabulary with a prompt id, or each one that does is handled. CPU suite green. Without `--mmproj`, an image, video or audio part gets a 400 and text requests are unchanged: the replay on the three files is IDENTICAL to main's. |
 | V3. Qwen4, one session (done, section 18) | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do), the image that spans three prefill calls included. Proof of section 8 on the three files. Build time and disk of the vision set stated. |
 | V4. Flash-Next, one session (done, section 19) | The same for Flash-Next `UD-Q4_K_XL`, copied, not shared, where it differs. | As V3, on Flash-Next, with its largest multi-call reference (section 7). |
-| V5. Sessions (checks passed, section 20; one finding open, 20.6) | The vision runner on `--sessions N --batch-verify` for both models. Admission counts image tokens. | An image request beside text requests: the text requests' lines equal those of the same run without the image request, as far as the decision of 2026-12-07 (docs/07, 8) allows. The image request's output equals V3's and V4's alone within the gate. First start at the production session counts under `FLOOR_GIB`. |
+| V5. Sessions (done, section 20; decision 9) | The vision runner on `--sessions N --batch-verify` for both models. Admission counts image tokens. | An image request beside text requests: the text requests' lines equal those of the same run without the image request, as far as the decision of 2026-12-07 (docs/07, 8) allows. The image request's output equals V3's and V4's alone within the gate. First start at the production session counts under `FLOOR_GIB`. |
 | V6. Reuse | Identity ids through the engine, rotation back on reuse, a session taken over, checkpoints. | A second turn after an image runs only its new tokens. A turn that resumes from a checkpoint inside an image, or in the 3 tokens after it, gives the same output as a cold run, within the gate, with no second rotation. An edit before an image gives the same output as a cold run of the edited prompt, within the gate. A different image of the same size is never reused. |
 | V7. Speed | Flash-style encoder attention if V1 calls for it. Embedding cache. Gufo's numbers on the same images, if a Gufo build is at hand. | Per-request medians stated beside totals, with dates and sources (rule 7). |
-| V8. Documents | README section, HANDOFF.md, website. | README covers `--mmproj` before any tag or push, and says that Flash-Next `UD-IQ4_XS` is no longer re-verified. |
+| V8. Documents | README section, HANDOFF.md, website. | README covers `--mmproj` before any tag or push, and says that Flash-Next `UD-IQ4_XS` is no longer re-verified, and that with `--mmproj` the sessions' positions fall below the native context on Flash-Next and Qwen4 `UD-Q8_K_XL` (decision 9). |
 
 ## 12. Order and reasons
 
@@ -616,6 +617,13 @@ backed for the image (9.3).
    **Decided on 2026-12-11: restate,** with the llama.cpp yardstick taken at the frame's positions, where the keys
    are (asked after the first restated runs: at llama.cpp's own positions, a short prompt with large images failed
    it, section 18.3). Section 15.1 gives the restated gate; V3 and V4 are held to it.
+9. **Positions with `--mmproj` at the production flags** (asked after V5, section 20.6). The vision parts take 2.0
+   to 4.0 GiB off the sessions' positions. On Flash-Next `UD-Q4_K_XL` (226,080 to 238,386 of 262,144) and Qwen4
+   `UD-Q8_K_XL` (914,592 to 916,382 of 1,048,576) that leaves fewer than the native context. Lay the image
+   prefill's arena over the model's programs' arenas (inferred: about 33,000 and 95,000 positions back, still short
+   on `UD-Q8_K_XL` and at Flash-Next's lowest starts), or accept it and document it.
+   **Decided on 2026-12-12: accept and document.** No arena sharing. A request longer than the sessions' positions
+   ends with "no memory for positions up to N", as without `--mmproj`. The README says so (V8).
 
 ## 14. Risks and open questions
 
@@ -1997,7 +2005,7 @@ tables and the slack (20.3); the Qwen4 runs and the third Flash-Next run ran the
   positions until it was stopped, against about 231,000 to 238,000 (20.6). Every start, production's without
   `--mmproj` included, ends 16 compile workers when it stops.
 
-### 20.6 Memory and positions (the finding)
+### 20.6 Memory and positions (decision 9: accepted, documented)
 
 The vision parts take, at production flags: the encoder's weights (about 0.9 GiB, float16), the image prefill's arena
 (0.92 GiB on Flash-Next, 2.25 GiB on Qwen4, shared by the sessions' copies) and smaller buffers. What is taken comes
@@ -2022,8 +2030,8 @@ built it, 20.5, served 169,414 on Flash-Next). Each position takes 29.25 KiB on 
   the model's programs' arenas (no two of these programs run at once) would give back about 33,000 positions on
   Flash-Next (0.92 GiB: to about 259,000 to 271,000, short of the native context at the lowest start) and about
   95,000 on `UD-Q8_K_XL` (2.25 GiB: to about 1.01 million, still short). The encoder's weights alone (about 0.9 GiB)
-  take more than `UD-Q8_K_XL` has above its native context without `--mmproj` (0.6 to 0.8 GiB). This is the
-  maintainer's decision (rule 8).
+  take more than `UD-Q8_K_XL` has above its native context without `--mmproj` (0.6 to 0.8 GiB).
+- **Decided on 2026-12-12 (decision 9): accepted and documented,** no arena sharing. V8's README says it.
 
 ### 20.7 The proofs of section 8
 
@@ -2046,7 +2054,7 @@ nothing these servers run.
 
 ### 20.8 What V5 leaves
 
-- **The finding of 20.6,** for the maintainer.
+- **The positions below the native context with `--mmproj`** (20.6): accepted (decision 9); V8's README says it.
 - **An encode stalls every session** (20.4): 109 to 128 s at 16,384 tokens, 97% of it the encoder's attention
   (16.3). V7's fused attention is the remedy planned; splitting an encode across rounds is another.
 - **A request that waits for room to encode** waits while others run, and takes no positions from younger requests;
