@@ -5,6 +5,10 @@ and tokenized here, and run by the engine through `EngineClient`. Responses stre
 `stream` is set. A client that disconnects cancels its request; a full queue answers 429.
 
 Sampling defaults come from the model file (`general.sampling.*`) for whatever the request leaves unset.
+
+Media parts (images, video, audio) in chat messages are refused with a 400 unless a `MediaHandler` was passed to
+`create_app`: `--mmproj` installs one (`ugollm.vision`; docs/08-vision.md, section 8). Without it, nothing else
+changes: a text request is rendered and tokenized as before.
 """
 
 from __future__ import annotations
@@ -13,9 +17,9 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -51,6 +55,58 @@ class APIError(Exception):
     def response(self) -> JSONResponse:
         body = {"error": {"message": self.message, "type": self.kind, "param": self.param, "code": self.code}}
         return JSONResponse(body, status_code=self.status)
+
+
+class MediaError(ValueError):
+    """A media part the server cannot take; the message says why, for a 400."""
+
+
+# Content parts the chat templates render as media. Qwen4's encoder goes by a part's `type`, Flash-Next's Jinja
+# template by the keys it holds (`'image' in item or 'image_url' in item`), so both are looked at.
+MEDIA_TYPES = {"image": ("image", "image_url", "input_image"), "video": ("video", "video_url", "input_video"),
+               "audio": ("audio", "audio_url", "input_audio")}  # fmt: skip
+MEDIA_KEYS = {"image": ("image", "image_url"), "video": ("video", "video_url"),
+              "audio": ("audio", "audio_url", "input_audio")}  # fmt: skip
+
+
+def media_kind(part: Any) -> str | None:
+    """The kind of media ("image", "video" or "audio") a chat template would render a content part as, else None."""
+    if not isinstance(part, dict):
+        return None
+    for kind in ("image", "video", "audio"):
+        if part.get("type") in MEDIA_TYPES[kind] or any(key in part for key in MEDIA_KEYS[kind]):
+            return kind
+    return None
+
+
+def refuse_media(messages: list[dict[str, Any]]) -> None:
+    """MediaError for the first media part in the messages, in any role (a server without a MediaHandler)."""
+    for i, message in enumerate(messages):
+        content = message.get("content")
+        for part in content if isinstance(content, list) else ():
+            if (kind := media_kind(part)) is not None:
+                article = "an" if kind[0] in "aeiou" else "a"
+                raise MediaError(f"messages[{i}] holds {article} {kind} part, but this server was started without "
+                                 "--mmproj: it takes text only")  # fmt: skip
+
+
+class MediaHandler(Protocol):
+    """What takes the media parts of chat requests (`--mmproj`: `ugollm.vision`)."""
+
+    async def prompt(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        render: Callable[[list[dict[str, Any]], list[dict[str, Any]] | None], str],
+        encode: Callable[[str], list[int]],
+    ) -> tuple[str, list[int]]:
+        """The prompt's text and token ids. `render(messages, tools)` is the chat template with the request's other
+        options, `encode` the tokenizer's. Raises MediaError or TemplateRenderError for a 400."""
+        ...
+
+    def check(self, prompt: list[int]) -> None:
+        """Raises MediaError (a 400) for a /v1/completions token list the handler cannot take."""
+        ...
 
 
 class _Common(BaseModel):
@@ -117,7 +173,11 @@ def _timings(finish: FinishEvent) -> dict[str, Any]:
 
 
 def create_app(
-    client: EngineClient, tokenizer: Tokenizer, template: ChatTemplate | None, config: ServerConfig
+    client: EngineClient,
+    tokenizer: Tokenizer,
+    template: ChatTemplate | None,
+    config: ServerConfig,
+    media: MediaHandler | None = None,
 ) -> FastAPI:
     app = FastAPI(title="ugollm", docs_url=None, redoc_url=None)
 
@@ -262,11 +322,20 @@ def create_app(
         if body.reasoning_effort is not None:
             kwargs.setdefault("reasoning_effort", body.reasoning_effort)
         tools = body.tools if body.tool_choice != "none" else None
+        chat_template = template
+
+        def render(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> str:
+            return chat_template.render(messages, tools=tools, add_generation_prompt=True, **kwargs)
+
         try:
-            prompt_text = template.render(body.messages, tools=tools, add_generation_prompt=True, **kwargs)
-        except TemplateRenderError as e:
+            if media is None:
+                refuse_media(body.messages)
+                prompt_text = render(body.messages, tools)
+                prompt = tokenizer.encode(prompt_text)
+            else:
+                prompt_text, prompt = await media.prompt(body.messages, tools, render, tokenizer.encode)
+        except (TemplateRenderError, MediaError) as e:
             raise APIError(400, str(e), param="messages") from e
-        prompt = tokenizer.encode(prompt_text)
         max_tokens = limits(body, prompt, body.max_completion_tokens or body.max_tokens)
         top = int(body.top_logprobs or 0)
         params = sampling(body, logprobs=body.logprobs, top_logprobs=top if body.logprobs else 0)
@@ -343,6 +412,11 @@ def create_app(
         prompt = tokenizer.encode(body.prompt) if isinstance(body.prompt, str) else [int(t) for t in body.prompt]
         if not prompt:
             raise APIError(400, "the prompt is empty", param="prompt")
+        if media is not None:
+            try:
+                media.check(prompt)
+            except MediaError as e:
+                raise APIError(400, str(e), param="prompt") from e
         max_tokens = limits(body, prompt, body.max_tokens if body.max_tokens is not None else 16)
         top = int(body.logprobs or 0)
         params = sampling(body, logprobs=body.logprobs is not None, top_logprobs=top)

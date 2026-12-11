@@ -6,6 +6,7 @@ import json
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import openai
 import pytest
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from ugollm.engine.core import Engine
 from ugollm.frontend.template import ChatTemplate
-from ugollm.server.app import ServerConfig, create_app
+from ugollm.server.app import MediaError, ServerConfig, create_app, media_kind
 from ugollm.server.client import EngineClient
 
 TOK = ByteTokenizer()
@@ -42,13 +43,13 @@ def make_server() -> Iterator:  # type: ignore[type-arg]
     started: list[tuple[Engine, threading.Thread, TestClient]] = []
 
     def make(script: list[int], api_key: str | None = None, max_waiting: int = 4, noise: float = 0.0,
-             max_context: int = 1 << 20) -> Server:  # fmt: skip
+             max_context: int = 1 << 20, media: Any = None) -> Server:  # fmt: skip
         runner = ScriptRunner(script, noise=noise, max_context=max_context)
         engine = Engine(runner, max_waiting=max_waiting, prefill_slice=1 << 20)
         thread = threading.Thread(target=engine.run, daemon=True)
         thread.start()
         config = ServerConfig("test-model", runner.max_context, {"temperature": 0.0}, api_key=api_key)
-        app = create_app(EngineClient(engine), TOK, ChatTemplate(str(TOK.chat_template)), config)
+        app = create_app(EngineClient(engine), TOK, ChatTemplate(str(TOK.chat_template)), config, media)
         http = TestClient(app)
         started.append((engine, thread, http))
         sdk = openai.OpenAI(base_url="http://testserver/v1", api_key=api_key or "none", http_client=http, max_retries=0)
@@ -247,3 +248,71 @@ def test_disconnect_cancels_the_request(make_server) -> None:  # type: ignore[no
             break
         threading.Event().wait(0.01)
     assert s.engine.metrics.finished["cancelled"] == 1
+
+
+IMAGE = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+MEDIA_PARTS = [
+    IMAGE,
+    {"image_url": {"url": "data:image/png;base64,AAAA"}},  # no type: Flash-Next's template goes by the key
+    {"type": "image", "image": "data:image/png;base64,AAAA"},
+    {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+    {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}},
+    {"type": "video", "video": ["a.png"]},
+    {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}},
+    {"type": "audio_url", "audio_url": {"url": "data:audio/wav;base64,AAAA"}},
+]
+
+
+@pytest.mark.parametrize("part", MEDIA_PARTS)
+def test_media_parts_refused_without_mmproj(make_server, part) -> None:  # type: ignore[no-untyped-def]
+    """docs/08-vision.md, decision 7: a server without a media handler refuses media parts in any role, before
+    rendering, instead of dropping them."""
+    s = make_server(_script("hi"))
+    for role in ("user", "system", "assistant", "tool"):
+        content = [{"type": "text", "text": "look"}, part]
+        r = s.http.post("/v1/chat/completions", json={"messages": [{"role": role, "content": content}]})
+        error = r.json()["error"]
+        assert r.status_code == 400 and "--mmproj" in error["message"] and error["param"] == "messages", error
+        assert media_kind(part) in error["message"]
+    assert not s.runner.prompts  # nothing reached the engine
+
+
+def test_text_parts_are_not_media(make_server) -> None:  # type: ignore[no-untyped-def]
+    s = make_server(_script("</think>hi"))
+    content = [{"type": "text", "text": "an image_url, a video and audio"}, "a bare string"]
+    r = s.sdk.chat.completions.create(model="m", messages=[{"role": "user", "content": content}])  # type: ignore[misc]
+    assert r.choices[0].message.content == "hi"
+    assert all(media_kind(part) is None for part in content)
+
+
+class _Media:
+    """A media handler that renders an image part as the text "<img>" and refuses token ids from 300 up."""
+
+    async def prompt(self, messages, tools, render, encode):  # type: ignore[no-untyped-def]
+        rendered = []
+        for m in messages:
+            parts = m["content"] if isinstance(m["content"], list) else [m["content"]]
+            if any(isinstance(p, dict) and "bad" in str(p.get("image_url")) for p in parts):
+                raise MediaError("bad image")
+            text = "".join("<img>" if media_kind(p) else p if isinstance(p, str) else p["text"] for p in parts)
+            rendered.append({**m, "content": text})
+        text = render(rendered, tools)
+        return text, encode(text)
+
+    def check(self, prompt: list[int]) -> None:
+        if any(t >= 300 for t in prompt):
+            raise MediaError("ids from 300 up stand for images")
+
+
+def test_media_handler(make_server) -> None:  # type: ignore[no-untyped-def]
+    s = make_server(_script("</think>hi"), media=_Media())
+    r = s.sdk.chat.completions.create(model="m", messages=[{"role": "user", "content": [IMAGE]}])  # type: ignore[list-item]
+    assert r.choices[0].message.content == "hi" and "<|im_start|>user\n<img><|im_end|>" in TOK.decode(
+        s.runner.prompts[-1]
+    )
+    bad = {"type": "image_url", "image_url": {"url": "bad"}}
+    r2 = s.http.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [bad]}]})
+    assert r2.status_code == 400 and r2.json()["error"]["message"] == "bad image"
+    assert s.http.post("/v1/completions", json={"prompt": [1, 2, 3], "max_tokens": 1}).status_code == 200
+    r3 = s.http.post("/v1/completions", json={"prompt": [1, 300], "max_tokens": 1})
+    assert r3.status_code == 400 and r3.json()["error"]["param"] == "prompt"
