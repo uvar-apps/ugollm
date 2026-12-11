@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""Step V3's checks of docs/08-vision.md on Qwen4-35B-A3B: images through the runner a server with `--mmproj` runs.
+
+    tools/vision_check.py MODEL --program-cache DIR --out FILE.json [--mmproj FILE] [checks ...]
+
+The runner, its session and the vision parts are built as `ugollm serve MODEL --mmproj FILE` builds them
+(`ugollm.vision.serve`), on DIR, a scratch copy of the saved program directory: the session's own set must load
+from it (the tool stops before any call otherwise: a build takes 13 to 21 minutes); the vision set is built in
+DIR/vision on the first run and loaded by the next. The checks, in the order given:
+
+  refs      V0's references (tests/golden/vision/<file>.json, llama.cpp v1.1.1 on the CPU): each prompt fed as the
+            engine feeds it, then llama.cpp's 16 greedy tokens fed one at a time (the decode program). At each of
+            the 16 positions: whether our most likely token is llama.cpp's, and the difference of the log
+            probabilities of llama.cpp's token. Compared with the gate below.
+  state     the frame shift on an image prompt, against a run with llama.cpp's own positions: "A" makes the same
+            calls with every call's rotary rows written at llama.cpp's positions and no rotation; the production
+            run ("B") is rotated back by the frame's total afterwards. In the first attention block (only layers
+            without positions before it) the dimensions never rotated must be equal bit for bit and the rotated
+            ones within 1e-3 at every slot, the block keys within 1e-6 at every block; deeper, each family's
+            rotated/never-rotated ratio within 1.2x that of A against A in other calls (section 15.1). Controls
+            that must fail it: image rows left as `<|image_pad|>`'s embedding, the past not rotated, rows and
+            columns swapped, image tokens at their slots' plain rows.
+  bitwise   a text-only call through the image program against the session's own program (a symbolic call of
+            the same length): logits and caches compared bit for bit (section 14).
+  reuse     after an image request: a text request that shares its first tokens equals a cold run bit for bit
+            (the state holds rotated keys, so it must start over), and a second turn that extends the image
+            request runs only its new tokens and agrees with a cold run of the whole (within the reference gate's
+            rounding: other calls).
+
+The gate (set from docs/05-qwen4-35b-a3b.md's text records against the same llama.cpp, before any image ran): on
+the 112 positions of a file's 7 prompts, the share of positions with llama.cpp's most likely token at least that of
+its text record less 5 points (UD-Q4_K_XL 107/112, UD-Q8_K_XL 108/112), and the mean log-probability difference at
+most twice its text record's (0.110 and 0.055). Run through tools/guard.sh with DEV=KFD+AMD, a FLOOR_GIB, and a scratch
+CACHEDB.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+REPO = Path(__file__).resolve().parents[1]
+GOLDEN = REPO / "tests" / "golden" / "vision"
+TEXT_GATE = {  # docs/05: same top token, mean |log-probability difference| of the text records against llama.cpp
+    "qwen4-35b-a3b-ud-q4_k_xl": (107 / 112, 0.110),  # re-captured after the Q6_K kernel (section 12)
+    "qwen4-35b-a3b-ud-q8_k_xl": (108 / 112, 0.055),  # section 14
+}
+
+
+def log_softmax(row: Any) -> Any:
+    import numpy as np
+
+    x = np.asarray(row, dtype=np.float64).reshape(-1)
+    m = x.max()
+    return x - (m + np.log(np.exp(x - m).sum()))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("model")
+    ap.add_argument("--program-cache", required=True, type=Path)
+    ap.add_argument("--mmproj", default=None, help="default: mmproj-BF16.gguf beside the model's folder")
+    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--prompts", default="", help="comma-separated reference prompt names (default: all 7)")
+    ap.add_argument("--state-prompt", default="two_images")
+    ap.add_argument("checks", nargs="*", default=["refs", "state", "bitwise", "reuse"])
+    args = ap.parse_args()
+    sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
+    os.environ.setdefault("JITBEAM", "2")  # as ugollm.qwen4.serve sets it before tinygrad loads (it is in the key)
+
+    from ugollm.weights.resolve import find_model
+
+    path = find_model(args.model)
+    mmproj = Path(args.mmproj).expanduser() if args.mmproj else path.parent.parent / "mmproj-BF16.gguf"
+    if not mmproj.is_file():
+        raise SystemExit(f"no mmproj file at {mmproj}")
+    label = path.name.split("-00001-of-")[0].removesuffix(".gguf").lower()
+    golden_file = GOLDEN / f"{label}.json"
+
+    from ugollm import device
+
+    device.configure(None)
+    import numpy as np
+
+    from ugollm.qwen4.serve import CHUNK, COPY, DRAFTS, EXTEND
+    from ugollm.qwen4.tg.tokenizer import Qwen4Tokenizer
+    from ugollm.runner.checkpoints import CHECKPOINTS
+    from ugollm.tg import synchronize
+    from ugollm.vision import frame as v_frame
+    from ugollm.vision import image as v_image
+    from ugollm.vision import request as v_request
+    from ugollm.vision.runner import VisionRunner
+    from ugollm.weights import gguf
+
+    kv = gguf.read(path, header_only=True).kv
+    context = int(kv[f"{kv['general.architecture']}.context_length"])
+    results: dict[str, Any] = {"model": path.name, "mmproj": mmproj.name, "date": time.strftime("%Y-%m-%d")}
+
+    class Runner(VisionRunner):
+        """The production runner, with the switches the state check and its controls need."""
+
+        mode = "production"  # "true": A, llama.cpp's positions in every call and no rotation
+        control = ""  # "pad rows", "no rotation", "swap", "plain rows"
+
+        def _image_call(self, a: int, b: int) -> Any:
+            if self.mode == "production" and not self.control:
+                return super()._image_call(a, b)
+            return image_call_variant(self, a, b)
+
+        def _run_prompt(self, ids: list[int], following: int | None, final: bool) -> Any:
+            if self.mode != "true" or not self.frame.total:
+                return super()._run_prompt(ids, following, final)
+            # A: text after an image at llama.cpp's positions, slot - total: those rows for this stretch and the
+            # padding a last call may take, put back after it
+            here = len(self.tokens)
+            hi = min(here + len(ids) + self.chunk, int(self.vision.table.shape[0]) - self.frame.total)
+            own = self.vision.read_rows(here, hi)
+            self.vision.write_rows(here, self.vision.read_rows(here - self.frame.total, hi - self.frame.total))
+            try:
+                return super()._run_prompt(ids, following, final)
+            finally:
+                self.vision.write_rows(here, own)
+
+    def image_call_variant(r: Runner, a: int, b: int) -> Any:
+        """`VisionRunner._image_call` with the state check's switches (`Runner.mode`, `Runner.control`)."""
+        prompt, vision = r._prompt, r.vision
+        assert prompt is not None
+        mask = np.zeros(b - a, dtype=bool)
+        rows = np.zeros((b - a, vision.settings.out), dtype=np.float32)
+        joining = []
+        for first, count, ident in r._spans:
+            lo, hi = max(a, first), min(b, first + count)
+            if lo >= hi:
+                continue
+            emb = r._embedding(ident)
+            rows[lo - a : hi - a] = emb[lo - first : hi - first]
+            mask[lo - a : hi - a] = r.control != "pad rows"
+            if not r.frame.holds(ident, first):
+                gh, gw = r._image_of(ident).grid
+                joining.append(v_frame.Placed(ident, first, gh, gw))
+        saving = sum(r.frame.join(p) for p in joining)
+        if r.mode == "production" and r.control != "no rotation":
+            vision.rotate(0, a, saving)
+        lo = a // v_frame.BLOCK * v_frame.BLOCK
+        own = vision.read_rows(lo, b)
+        positions = r.frame.true_positions(lo, b) if r.mode == "true" else r.frame.positions(lo, b)
+        if r.control == "swap":
+            positions = positions[:, [0, 2, 1]]
+        if r.control == "plain rows":
+            positions = np.repeat(np.arange(lo, b)[:, None], 3, axis=1)
+        vision.write_rows(lo, vision.frame_rows(positions))
+        try:
+            model = np.asarray(r._model_ids(prompt[a:b]), dtype=np.int32)
+            after = np.append(model[1:], np.int32(r._model_ids([prompt[b]])[0]))
+            logits = vision.prefill(model, after, rows, mask)
+        finally:
+            vision.write_rows(lo, own)
+        r._extend(prompt[a:b])
+        return np.asarray(logits[0])
+
+    t0 = time.perf_counter()
+    runner = Runner(
+        path,
+        context,
+        chunk=CHUNK,
+        speculative=DRAFTS,
+        checkpoints=CHECKPOINTS,
+        copy=COPY,
+        programs=args.program_cache,
+        extend=EXTEND,
+        yarn=None,
+    )
+    s = runner.session
+    if not s.programs.restored:
+        print(f"STOP: the session's programs were not restored ({s.programs.note}); nothing was run")
+        return 3
+    print(
+        f"loaded {path.name} in {time.perf_counter() - t0:.0f} s,",
+        f"{len(s.programs.loaded)} programs from {s.programs.path}",
+    )
+    runner.warmup()
+    tokenizer = Qwen4Tokenizer(runner.kv)
+    pad = tokenizer.special_tokens[v_request.IMAGE_PAD]
+    t1 = time.perf_counter()
+    vision = runner.attach(mmproj, args.program_cache / "vision", pad)
+    made = vision.programs
+    print(f"vision set: {'loaded' if made.restored else 'building'} ({made.note or made.path})")
+    stages = vision.warmup()
+    runner.forget()
+    made.save()
+    build = time.perf_counter() - t1
+    size = (made.path / "programs.pkl").stat().st_size if made.path and (made.path / "programs.pkl").exists() else 0
+    results["vision_set"] = {
+        "restored": made.restored,
+        "seconds": round(build, 1),
+        "stages": {k: round(v, 1) for k, v in stages.items()},
+        "bytes": size,
+        "path": str(made.path),
+        "note": made.note,
+    }
+    print(f"vision set {'loaded' if made.restored else 'built'} in {build:.1f} s ({stages}), {size / 1e6:.0f} MB")
+
+    record = json.loads(golden_file.read_text())
+    chosen = [p for p in args.prompts.split(",") if p] or list(record["prompts"])
+
+    def prompt_ids(p: dict[str, Any]) -> list[int]:
+        ids = tokenizer.encode(p["text"])
+        pictures = [v_image.prepare((GOLDEN / "images" / im["file"]).read_bytes()) for im in p["images"]]
+        for pic, im in zip(pictures, p["images"], strict=True):
+            assert list(pic.grid) == im["grid"], (pic.grid, im)
+        at = [i for i, t in enumerate(ids) if t == pad]
+        assert len(at) == len(pictures)
+        idents = [runner.registry.add(pic) for pic in pictures]
+        out = v_request.expand(ids, at, idents, [pic.tokens for pic in pictures])
+        assert len(out) == p["evaluated"], (len(out), p["evaluated"])
+        return out
+
+    def run_prompt(prompt: list[int]) -> tuple[Any, float]:
+        """The prompt fed as the engine feeds it (slices of 4 chunks): the logits after it, and the seconds."""
+        t = time.perf_counter()
+        fed = runner.begin(prompt)
+        logits = None
+        while fed < len(prompt):
+            piece = prompt[fed : fed + 4 * runner.chunk]
+            end = fed + len(piece)
+            logits = runner.feed(piece, prompt[end] if end < len(prompt) else None)
+            fed = end
+        synchronize()
+        return np.array(logits, dtype=np.float32), time.perf_counter() - t
+
+    def state(n: int) -> dict[str, Any]:
+        """What holds positions after slots 0 .. n-1: each attention block's keys, and its block keys."""
+        synchronize()
+        out: dict[str, Any] = {}
+        for k, b in enumerate(s._attention_blocks()):
+            name = "mtp" if b is s.mtp else f"blk{k}"
+            out[f"{name}.k"] = b.cache_kv[0, :, :, :n, :].numpy()
+            blk = getattr(getattr(b, "indexer", None), "cache_blk", None)
+            if blk is not None:
+                out[f"{name}.blockkeys"] = blk[:, :, : n // v_frame.BLOCK].float().numpy()
+        return out
+
+    rope = int(s.model.config.rope_dim)
+
+    def compare_states(a: dict[str, Any], b: dict[str, Any], first: int = 0) -> dict[str, Any]:
+        """B (or a control) against A. With `first` (the first image's slot), the first block's rotated
+        differences are also given apart for the slots before it and from it on."""
+
+        def rel(x: Any, y: Any) -> float:
+            x, y = x.astype(np.float32), y.astype(np.float32)
+            return float(np.sqrt(np.mean((x - y) ** 2)) / max(np.sqrt(np.mean(x**2)), 1e-30))
+
+        def worst(x: Any, y: Any, axes: tuple[int, ...]) -> float:
+            x, y = x.astype(np.float32), y.astype(np.float32)
+            num = np.sqrt(np.sum((x - y) ** 2, axis=axes))
+            return float(np.max(num / np.maximum(np.sqrt(np.sum(x**2, axis=axes)), 1e-30)))
+
+        out: dict[str, Any] = {}
+        ka, kb = a["blk0.k"], b["blk0.k"]
+        out["first keys other max|d|"] = float(np.max(np.abs(ka[..., rope:].astype(np.float32) - kb[..., rope:])))
+        out["first keys rotated worst slot"] = worst(ka[..., :rope], kb[..., :rope], (0, 1, 3))
+        if "blk0.blockkeys" in a:
+            ba, bb = a["blk0.blockkeys"], b["blk0.blockkeys"]
+            out["first block keys other max|d|"] = float(np.max(np.abs(ba[:, rope:] - bb[:, rope:])))
+            out["first block keys rotated worst block"] = worst(ba[:, :rope], bb[:, :rope], (0, 1))
+        if first:  # the prefix's keys were rotated forward and back by the same rows: inverted exactly
+            fb = -(-first // v_frame.BLOCK)  # the blocks that start before the first image
+            parts = {
+                "before the first image": (slice(0, first), slice(0, fb)),
+                "from it on": (slice(first, None), slice(fb, None)),
+            }
+            for part, (slots, blocks_) in parts.items():
+                out[f"first keys rotated worst slot, {part}"] = worst(
+                    ka[:, :, slots, :rope], kb[:, :, slots, :rope], (0, 1, 3)
+                )
+                if "blk0.blockkeys" in a:
+                    out[f"first block keys rotated worst block, {part}"] = worst(
+                        ba[:, :rope, blocks_], bb[:, :rope, blocks_], (0, 1)
+                    )
+        ratios: dict[str, float] = {}
+        for key in a:
+            name, kind = key.split(".")
+            if name == "blk0":
+                continue
+            fam = ("mtp " if name == "mtp" else "") + ("keys" if kind == "k" else "block keys")
+            x, y = (a[key][..., :rope], b[key][..., :rope]) if kind == "k" else (a[key][:, :rope], b[key][:, :rope])
+            xo, yo = (a[key][..., rope:], b[key][..., rope:]) if kind == "k" else (a[key][:, rope:], b[key][:, rope:])
+            other = rel(xo, yo)
+            ratio = rel(x, y) / other if other > 0 else (0.0 if rel(x, y) == 0 else float("inf"))
+            ratios[fam] = max(ratios.get(fam, 0.0), ratio)
+        out["ratios"] = ratios
+        return out
+
+    for check in args.checks:
+        print(f"--- {check}")
+        if check == "refs":
+            rows = []
+            for name in chosen:
+                p = record["prompts"][name]
+                prompt = prompt_ids(p)
+                enc0, encs0 = runner.encodes, runner.encode_seconds
+                logits, seconds = run_prompt(prompt)
+                encoded = runner.encode_seconds - encs0
+                agree, diffs, intop = 0, [], 0
+                for step in p["steps"]:
+                    lp = log_softmax(logits)
+                    ref_tok = int(step["token"])
+                    agree += int(int(np.argmax(lp)) == ref_tok)
+                    diffs.append(abs(float(lp[ref_tok]) - float(step["logprob"])))
+                    ours_top = set(np.argsort(-lp)[:8].tolist())
+                    intop += len(ours_top & {int(t) for t, _ in step["top"]})
+                    logits = np.array(runner.feed([ref_tok]), dtype=np.float32)
+                    if not np.isfinite(logits).all():
+                        raise SystemExit(f"{name}: non-finite logits")
+                row = {
+                    "prompt": name,
+                    "tokens": len(prompt),
+                    "images": [im["tokens"] for im in p["images"]],
+                    "same_top": agree,
+                    "positions": len(p["steps"]),
+                    "mean_lp_diff": float(np.mean(diffs)),
+                    "max_lp_diff": float(np.max(diffs)),
+                    "first_lp_diff": diffs[0],
+                    "top8_overlap": intop / (8 * len(p["steps"])),
+                    "prefill_seconds": round(seconds, 3),
+                    "encode_seconds": round(encoded, 3),
+                    "encodes": runner.encodes - enc0,
+                }
+                rows.append(row)
+                print(json.dumps(row))
+            total = sum(r["same_top"] for r in rows)
+            positions = sum(r["positions"] for r in rows)
+            mean = float(np.mean([d for r in rows for d in [r["mean_lp_diff"]] * r["positions"]]))
+            worst = max(r["max_lp_diff"] for r in rows)
+            text_top, text_mean = TEXT_GATE[label]
+            passed = total / positions >= text_top - 0.05 and mean <= 2 * text_mean
+            results["refs"] = {
+                "rows": rows,
+                "same_top": f"{total}/{positions}",
+                "mean_lp_diff": mean,
+                "max_lp_diff": worst,
+                "gate": {"same_top_at_least": text_top - 0.05, "mean_at_most": 2 * text_mean},
+                "passed": passed,
+                "rotations": vision.rotations,
+                "rotation_seconds": round(vision.rotation_seconds, 3),
+            }
+            print(
+                f"refs: same top {total}/{positions}, mean |dlp| {mean:.4f}, max {worst:.3f}:",
+                "PASS" if passed else "FAIL",
+            )
+        elif check == "state":
+            p = record["prompts"][args.state_prompt]
+            prompt = prompt_ids(p)
+            n = len(prompt)
+            runner.forget()
+
+            bound = [0.0]
+
+            def angle_bound(n: int) -> float:
+                """The largest angle, over the slots from the first image on and the pairs, between B's rotation
+                rotated back (its frame position's row less the row of the frame's total) and A's row (llama.cpp's
+                position's), from the table's own float32 rows: the rounding of a rotation by constant rows."""
+                fr = runner.frame
+                lo = fr.images[0].first
+                frame_rows = vision.frame_rows(fr.positions(lo, n)).astype(np.float64)
+                true_rows = vision.frame_rows(fr.true_positions(lo, n)).astype(np.float64)
+                back = vision.read_rows(fr.total, fr.total + 1)[0].astype(np.float64)
+                half = rope // 2
+                zb = (frame_rows[:, :half] + 1j * frame_rows[:, half:]) * (back[:half] - 1j * back[half:])
+                za = true_rows[:, :half] + 1j * true_rows[:, half:]
+                return float(np.max(np.abs(np.angle(zb * np.conj(za)))))
+
+            def run_mode(
+                mode: str,
+                control: str = "",
+                split: int = 0,
+                prompt: list[int] = prompt,
+                n: int = n,
+                bound: list[float] = bound,
+            ) -> dict[str, Any]:
+                runner.forget()
+                runner.mode, runner.control = mode, control
+                try:
+                    if split:  # A in other calls: the first text stretch in two calls
+                        runner.begin(prompt)
+                        runner.feed(prompt[:split], prompt[split])
+                        rest = prompt[split:]
+                        fed = split
+                        while fed < n:
+                            piece = rest[fed - split : fed - split + 4 * runner.chunk]
+                            end = fed + len(piece)
+                            runner.feed(piece, prompt[end] if end < n else None)
+                            fed = end
+                    else:
+                        run_prompt(prompt)
+                    total = runner.frame.total
+                    if mode == "production" and not control:
+                        bound[0] = angle_bound(n)
+                    if mode == "production":
+                        vision.rotate(0, n, -total)  # back to llama.cpp's positions
+                    return state(n)
+                finally:
+                    runner.mode, runner.control = "production", ""
+
+            first_image = next(i for i, t in enumerate(prompt) if t >= v_request.IDENTITY_BASE)
+            a = run_mode("true")
+            a2 = run_mode("true", split=max(1, first_image // 2))
+            base = compare_states(a, a2)
+            out: dict[str, Any] = {"prompt": args.state_prompt, "tokens": n, "A in other calls": base}
+            print("A in other calls:", json.dumps(base))
+            for control in ("", "pad rows", "no rotation", "swap", "plain rows"):
+                got = compare_states(a, run_mode("production", control), first_image)
+                first_ok = (
+                    got["first keys other max|d|"] == 0
+                    and got["first keys rotated worst slot"] <= 1e-3
+                    and got.get("first block keys rotated worst block", 0.0) <= 1e-6
+                )
+                deep_ok = all(v <= 1.2 * max(base["ratios"].get(f, 0.0), 1e-9) for f, v in got["ratios"].items())
+                got["passed"] = bool(first_ok and deep_ok)
+                # the deeper blocks against V0's own "A in other calls" ratios (section 15.1: keys 1.27, block keys
+                # 1.47, MTP keys 1.09), for when this prompt's split leaves A bit for bit as it was
+                v0 = {"keys": 1.27, "block keys": 1.47, "mtp keys": 1.09}
+                got["deeper within 1.2x V0's ratios"] = all(got["ratios"].get(f, 0.0) <= 1.2 * r for f, r in v0.items())
+                if not control:
+                    got["angle bound"] = bound[0]
+                out[control or "B"] = got
+                expect = "PASS" if not control else "FAIL"
+                print(
+                    f"{control or 'B'}: {json.dumps(got)} -> {'PASS' if got['passed'] else 'FAIL'} (expected {expect})"
+                )
+            results["state"] = out
+        elif check == "bitwise":
+            ids = tokenizer.encode((REPO / "AGENTS.md").read_text())[:1000]
+            runner.forget()
+            s.reset()
+            l1 = np.array(s.prefill(ids, wait_each=False, following=ids[-1], ends=False), dtype=np.float32)
+            s1 = state(len(ids))
+            runner.forget()
+            s.reset()
+            t = np.asarray(ids, dtype=np.int32)
+            after = np.append(t[1:], np.int32(ids[-1]))
+            zeros = np.zeros((len(ids), vision.settings.out), dtype=np.float32)
+            l2 = np.array(vision.prefill(t, after, zeros, np.zeros(len(ids), dtype=bool)), dtype=np.float32)
+            s2 = state(len(ids))
+            same_logits = bool(np.array_equal(l1, l2))
+            same_state = all(np.array_equal(s1[k], s2[k]) for k in s1)
+            worst = max(float(np.max(np.abs(s1[k].astype(np.float32) - s2[k]))) for k in s1)
+            results["bitwise"] = {
+                "tokens": len(ids),
+                "logits_identical": same_logits,
+                "logits_max_diff": float(np.max(np.abs(l1 - l2))),
+                "state_identical": same_state,
+                "state_max_diff": worst,
+            }
+            print(json.dumps(results["bitwise"]))
+            runner.forget()
+        elif check == "reuse":
+            p = record["prompts"]["shapes_64"]
+            image_prompt = prompt_ids(p)
+            runner.forget()
+            run_prompt(image_prompt)
+            # a text request with the image request's first tokens (its system prompt): must start over
+            text = tokenizer.encode(p["text"].split("<|vision_start|>")[0] + "What is two plus two?<|im_end|>\n"
+                                    "<|im_start|>assistant\n<think>\n")  # fmt: skip
+            after_image, _ = run_prompt(text)
+            reused_after_image = runner.reused
+            runner.forget()
+            cold, _ = run_prompt(text)
+            # a second turn that extends the image request
+            runner.forget()
+            run_prompt(prompt_ids(p))
+            gen = [int(st["token"]) for st in p["steps"][:8]]
+            for tok in gen:
+                runner.feed([tok])
+            more = tokenizer.encode("</think>\n\nA few shapes.<|im_end|>\n<|im_start|>user\nWhat colour is the "
+                                    "largest one?<|im_end|>\n<|im_start|>assistant\n<think>\n")  # fmt: skip
+            again = prompt_ids(p) + gen + more
+            second, _ = run_prompt(again)
+            reused = runner.reused
+            runner.forget()
+            cold_second, _ = run_prompt(prompt_ids(p) + gen + more)
+            la, lb = log_softmax(second), log_softmax(cold_second)
+            results["reuse"] = {
+                "text_after_image_identical_to_cold": bool(np.array_equal(after_image, cold)),
+                "text_after_image_reused": reused_after_image,
+                "second_turn_tokens": len(again),
+                "second_turn_reused": reused,
+                "second_turn_same_top": bool(int(np.argmax(la)) == int(np.argmax(lb))),
+                "second_turn_kl": float(np.sum(np.exp(lb) * (lb - la))),
+            }
+            print(json.dumps(results["reuse"]))
+            runner.forget()
+        else:
+            raise SystemExit(f"unknown check {check}")
+        args.out.write_text(json.dumps(results, indent=1))
+    results["registry_kept"] = runner.registry.kept()
+    args.out.write_text(json.dumps(results, indent=1))
+    print(f"wrote {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
