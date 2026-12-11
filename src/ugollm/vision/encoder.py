@@ -20,7 +20,8 @@ largest first:
 - `post`: output projection, residual, LayerNorm, FFN, residual;
 - `head`: post LayerNorm and the merger, on rows of 4 patches.
 A layer's weights are the programs' arguments, so the same programs run all 27 layers. Each program is a
-`TinyJit`, built on its first two calls.
+`TinyJit`, built on its first two calls; a server makes them through its vision program set
+(`ugollm.vision.model`), which keeps them between starts.
 
 Memory. The state between programs (the inputs, the residual, Q, K, V, attention's output and the output) keeps
 one address from image to image, so that the captured programs read it, for `max_patches` patches: by default the
@@ -94,8 +95,16 @@ def _linear(x: Tensor, w: Tensor, b: Tensor) -> Tensor:
 
 
 class Encoder:
-    def __init__(self, m: mmproj.MMProj, max_patches: int | None = None, on_demand: bool | None = None) -> None:
-        """`on_demand`: the state in regions backed per image (`Region`, KFD only); None: on the AMD device."""
+    def __init__(
+        self,
+        m: mmproj.MMProj,
+        max_patches: int | None = None,
+        on_demand: bool | None = None,
+        jit: Any = None,
+    ) -> None:
+        """`on_demand`: the state in regions backed per image (`Region`, KFD only); None: on the AMD device.
+        `jit(name, fn)`: what makes each program (a `ugollm.tg.programs.Programs.jit`, whose programs are kept
+        between starts); None: a plain `TinyJit`."""
         s = self.s = m.settings
         group = s.merge * s.merge
         p = max_patches if max_patches is not None else MAX_TOKENS * group
@@ -165,16 +174,18 @@ class Encoder:
         self.att_acc = buffer(s.heads, UNIT, hd)
         self.blocks = tuple(r for r in BLOCKS if r <= P)
         self.keys = tuple(kb for kb in KEYS if kb <= P)
-        self.programs: dict[str, Any] = {"att_init": TinyJit(self._att_init), "att_finish": TinyJit(self._att_finish)}
+        make = jit if jit is not None else (lambda _name, fn: TinyJit(fn))
+        self.programs: dict[str, Any] = {"att_init": make("att_init", self._att_init)}
+        self.programs["att_finish"] = make("att_finish", self._att_finish)
         # where a call starts: a dense block, by size; a query tile; a key block, by size
         self.at = {r: UOp.variable(f"vision_at_{r}", 0, P - r) for r in self.blocks}
         self.query_at = UOp.variable("vision_query_at", 0, P - UNIT)
         self.key_at = {kb: UOp.variable(f"vision_key_at_{kb}", 0, P - kb) for kb in self.keys}
         for r in self.blocks:
             for kind in ("embed", "pre", "post", "head"):
-                self.programs[f"{kind}{r}"] = TinyJit(functools.partial(getattr(self, f"_{kind}"), r))
+                self.programs[f"{kind}{r}"] = make(f"{kind}{r}", functools.partial(getattr(self, f"_{kind}"), r))
         for kb in self.keys:
-            self.programs[f"att_step{kb}"] = TinyJit(functools.partial(self._att_step, kb))
+            self.programs[f"att_step{kb}"] = make(f"att_step{kb}", functools.partial(self._att_step, kb))
         self.n = self.padded = 0
 
     # --- programs ------------------------------------------------------------------------------------------------
