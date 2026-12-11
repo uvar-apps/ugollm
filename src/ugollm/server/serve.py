@@ -109,6 +109,10 @@ def main(args: argparse.Namespace) -> int:
         raise SystemExit(f"--sessions: at least 1, not {sessions}")
     if getattr(args, "batch", False) and getattr(args, "batch_verify", False):
         raise SystemExit("--batch and --batch-verify: one or the other")
+    if getattr(args, "mmproj", None):  # images through an mmproj file (ugollm.vision.serve, docs/08-vision.md)
+        from ugollm.vision import serve as vision_serve
+
+        return vision_serve.main(args, path)
     if qwen4.handles(path):  # Qwen4-35B-A3B runs on code of its own (ugollm.qwen4); every other model on this
         if getattr(args, "batch_verify", False):  # batched cycles (ugollm.sessions.qwen4_verify_serve)
             from ugollm.sessions import qwen4_verify_serve
@@ -395,6 +399,13 @@ def add_parser(sub: Any) -> None:
         default=None,
         metavar="GGUF",
         help="a DFlash2 drafter made for the model (e.g. Qwen3.8-27B-DFlash2-Q4_K_M.gguf) instead of its MTP block",
+    )
+    sp.add_argument(
+        "--mmproj",
+        default=None,
+        metavar="GGUF",
+        help="the model's vision encoder (e.g. mmproj-BF16.gguf), to take images in chat requests; without it "
+        "image parts get a 400. Qwen4-35B-A3B, one session, at its native context in this version",
     )
     sp.add_argument(
         "--program-cache",
