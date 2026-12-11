@@ -1,8 +1,10 @@
 # Vision: images through the mmproj files
 
-Status: plan, 2026-12-10; all seven decisions of section 13 answered by 2026-12-11. V0, V1 and V2 done on 2026-12-11
-(sections 15–17); no server takes images yet, and since V2 a server refuses media parts with a 400. Sections 1–7 are
-the analysis, 8–9 the design, section 11 the steps (V0–V8), section 13 the decisions, sections 15–17 the results.
+Status: plan, 2026-12-10; all seven decisions of section 13 answered by 2026-12-11. V0, V1 and V2 done and V3 built
+on 2026-12-11 (sections 15–18): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B, one session, and one line of
+V0's state gate waits on a decision of the maintainer (18.3). Without `--mmproj` a server refuses media parts with a
+400 (since V2). Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8), section 13 the
+decisions, sections 15–18 the results.
 
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
@@ -490,9 +492,10 @@ MTP. At 100,000 cached tokens that is about 0.6 GB read and written (inferred: a
   - the encoder programs, shared by the three files apart from the merger's last projection, so one set per model;
   - the embedding prefill program;
   - the table-copy and rotation programs.
-- **Build minutes and disk** are measured in V3–V4 and written here. For comparison, a whole Qwen4 set takes 13 to
-  21 minutes, and `programs-qwen4` with both quants and `verify/` holds 149 MB. The encoder's programs alone took
-  4.2 to 4.9 minutes with an empty kernel cache (section 10).
+- **Build minutes and disk,** measured in V3 (18.5): Qwen4's vision set builds in 104 to 126 s and takes 3.3 to
+  3.5 MB per file, and loads in 7 s. For comparison, a whole Qwen4 set takes 13 to 21 minutes, and
+  `programs-qwen4` with both quants and `verify/` holds 149 MB. The encoder's programs alone took 4.2 to 4.9 minutes
+  with an empty kernel cache (section 10). Flash-Next's are measured in V4.
 - **The vision set's key** must cover `ugollm/vision`: the program store's key hashes `ugollm/tg` only, and Qwen4's
   adds `ugollm/qwen4`.
 - **First starts with `--mmproj`** add the encoder's weights (0.9 GB) and its scratch to memory (1.2 GiB with its
@@ -557,7 +560,7 @@ backed for the image (9.3).
 | V0. Reference and probes (done, section 15) | No serving code. (1) **Reference capture:** llama-server (CPU) with `--mmproj`, `--image-min-tokens 64` and `--image-max-tokens 16384` on each of the three files. Top-8 log-probabilities and a 16-token greedy continuation, for 7 image prompts: synthetic aligned PNGs at 64, 256, 1,024 and 4,096 tokens (the last spans three prefill calls; section 7 says how its size is chosen on Flash-Next), one 4:3 image, one aligned crop of a real screenshot, and one prompt with two images. Each reference's image token count is asserted against the expected grid. CPU time per image recorded. Stored as golden records under `tests/golden/vision/`. (2) **Encoder stages:** build `llama-mtmd-debug` in a separate build directory of `.ref` (the reference `llama-server` build is not reconfigured) and dump one image's stages. (3) **The frame-shift probe** of 9.5 (runs A and B, and 1, 8 and 64 rounds), on Qwen4 `UD-Q4_K_XL` and Flash-Next `UD-Q4_K_XL`, alone and with `--sessions 2 --batch-verify` and a second session decoding between B's shifted calls. (4) Confirm on Flash-Next that its table is a buffer the loaded programs read, as on Qwen4. (5) Read the original model's preprocessor configuration to confirm the bounds of decision 3 (64 to 16,384); a difference goes to the maintainer. | References stored for the three files. The probe's B equals A within a gate set from A's run-to-run spread, on both models, alone and in sessions, and the second session's request lines are unchanged. The rounding after 64 rounds is stated. Or the probe shows what else holds positions, and section 9.5 is revised before V1. |
 | V1. Encoder (done, section 16) | `ugollm.vision`: GGUF loading, the encoder in static blocks at symbolic offsets (9.3), attention in query tiles, its programs (saved from V3). `tools/vision_reference.py` (numpy float64). Encode times at 256, 1,024, 4,096 and 16,384 tokens. | Every stage within a gate set from its measured error against float64. The reference itself agrees with llama.cpp's stage dumps. Times and memory per size in section 10, replacing the estimates. |
 | V2. Preprocessing and requests (done, section 17) | Decoding, sizing, resize, patches, host tables. Image parts in messages, expansion of `<|image_pad|>`, identity ids, and the list of every place prompt ids reach (9.6). In a commit of its own, the 400 for media parts without `--mmproj` (decision 7, section 8). CPU tests. | Pixel-for-pixel agreement with llama.cpp's resize on unaligned images (or the gap measured and stated). No place indexes the vocabulary with a prompt id, or each one that does is handled. CPU suite green. Without `--mmproj`, an image, video or audio part gets a 400 and text requests are unchanged: the replay on the three files is IDENTICAL to main's. |
-| V3. Qwen4, one session | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do), the image that spans three prefill calls included. Proof of section 8 on the three files. Build time and disk of the vision set stated. |
+| V3. Qwen4, one session (built, section 18; one gate line waits on a decision) | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do), the image that spans three prefill calls included. Proof of section 8 on the three files. Build time and disk of the vision set stated. |
 | V4. Flash-Next, one session | The same for Flash-Next `UD-Q4_K_XL`, copied, not shared, where it differs. | As V3, on Flash-Next, with its largest multi-call reference (section 7). |
 | V5. Sessions | The vision runner on `--sessions N --batch-verify` for both models. Admission counts image tokens. | An image request beside text requests: the text requests' lines equal those of the same run without the image request, as far as the decision of 2026-12-07 (docs/07, 8) allows. The image request's output equals V3's and V4's alone within the gate. First start at the production session counts under `FLOOR_GIB`. |
 | V6. Reuse | Identity ids through the engine, rotation back on reuse, a session taken over, checkpoints. | A second turn after an image runs only its new tokens. A turn that resumes from a checkpoint inside an image, or in the 3 tokens after it, gives the same output as a cold run, within the gate, with no second rotation. An edit before an image gives the same output as a cold run of the edited prompt, within the gate. A different image of the same size is never reused. |
@@ -1240,3 +1243,247 @@ were resized down to the grid. Times are in ms, the median of 3:
   - Flash-Next `UD-Q4_K_XL` serves with about 7 GiB free at `--sessions 4 --batch-verify`, so admission must count
     it.
 - **The JPEG gap** stays (17.1).
+
+## 18. V3 results (2026-12-11)
+
+V3 is built: `ugollm serve --mmproj` takes images on Qwen4-35B-A3B, one session. One line of V0's state gate is
+missed, by a cause that is understood; it waits on a decision of the maintainer (18.3).
+- **The references pass on both files** (18.2): `UD-Q4_K_XL` has llama.cpp's most likely token at 110 of 112
+  positions, mean log-probability difference 0.031; `UD-Q8_K_XL` 112 of 112, 0.011. The gates are 102 of 112 and
+  0.22, and 103 of 112 and 0.11. `board_4096`, which spans three calls, is within them on both.
+- **The state gate** (18.3), on `two_images` on both files:
+  - the first attention block's never-rotated dimensions are equal, and every slot's rotated dimensions are within
+    1e-3 (7.3e-4 and 8.6e-4 at worst);
+  - the block keys miss 1e-6: 9.7e-6 at worst on both files. A rotation by constant rows, as V3's runner makes it,
+    rounds as the float32 table's angles do, and the gate came from V0's probe, which never rotated that way.
+    The angle bound computed from the table itself is 1.5e-5;
+  - the deeper blocks are within 1.2× of V0's "A in other calls" ratios. This run's own "A in other calls" is
+    bit-identical to A, so it gives no ratio to compare with;
+  - every control fails as it must.
+- **Text through the vision runner** (18.4) is bit-identical to the session alone, logits and state, over 1,000
+  tokens. A text request after an image starts over and equals a cold run bit for bit. A second turn that extends an
+  image request runs only its new tokens.
+- **The vision set** (18.5) builds in 101 to 126 s, takes 3.5 MB on `UD-Q4_K_XL` and 3.3 MB on `UD-Q8_K_XL`,
+  loads in about 7 s, and gives the same numbers loaded as built.
+- **The proofs of section 8** (18.6):
+  - without `--mmproj`, the replay is IDENTICAL to main's on the three files with production flags, every saved
+    set loaded;
+  - with `--mmproj`, the text-only replay is IDENTICAL to main's single session on `UD-Q8_K_XL`. On `UD-Q4_K_XL`
+    main's own three starts differ from each other, and the change's two starts are identical to each other and to
+    main's third;
+  - an image request through the server gives llama.cpp's 16 greedy tokens exactly, on both files;
+  - the goldens were not run: V3 changes no file they execute.
+
+### 18.1 What was built
+
+- **`ugollm.vision.frame`** (host only): the frame of 9.5.
+  - `Frame` holds the images the state holds (first slot, rows, columns). It gives each slot's llama.cpp position
+    (t, h, w) and its frame position (the same plus the savings of the held images that start after it).
+  - `components` maps each of the 32 rotary pairs to t, h or w as llama.cpp's IMROPE does (sections 11, 11, 10).
+  - `rows` builds a slot's table row from the table's own rows: pair i's cos and sin come from the row of its
+    component's position. A text slot's row is the table's row, bit for bit.
+  - `stretches` and `next_call` cut a prompt into calls. An image's stretch runs from its first token to the next
+    multiple of 4 after it (images that close to each other share one stretch), so the text programs always start
+    on an indexer block. A slice of the engine may end among image tokens; one that ends in a stretch's tail runs on
+    to its end (at most 3 tokens ahead).
+- **`ugollm.vision.model.VisionModel`**: what images need on the device, made after the session's own set is loaded
+  or built and saved (that set is not touched):
+  - the encoder (V1), its programs now made through the vision set;
+  - the image prefill program: the session's speculative prefill (`_prefill_mtp`) with a symbolic length up to a
+    chunk, whose rows are the image's embeddings where a mask says so and token embeddings elsewhere;
+  - the rotation program: tiles of 16,384 slots at a symbolic offset, over every attention block's keys (first 64
+    dimensions, half), the MTP block's, and the indexer's block keys (float32). Each key is taken back with the
+    table's row 0 and forward with row D (`tl_yarn.rerotated`), the same pair of rows for every slot;
+  - row copies to and from the table (plain buffer copies, no program). A call with image tokens reads rows written
+    for its slots from 4·⌊a/4⌋ on, and they are put back after it, in a `finally`.
+- **`ugollm.vision.runner.VisionRunner`**, a `Qwen4Runner` with five methods copied:
+  - `begin`: while the state holds an image, a prompt that does not extend what the state holds starts over (reuse
+    is V6). It takes the prompt's pictures from the registry. What is wrong with the prompt's images is kept for
+    `feed` to raise, since `begin` runs outside the engine's error handling;
+  - `forget` also forgets the frame;
+  - `_load`, `_run_prompt` and `feed` hand the session model ids: identity ids become 248056 in a call's tokens,
+    the token after it and a checkpoint's history. An identity id in a text call is an error;
+  - `_advance` runs each call `next_call` gives. Text goes through the session's own programs. Stretches go
+    through `_image_call`, which encodes first, then joins the images that start in the call, rotates the keys
+    cached before it by their savings, writes the window's rows, runs the call and puts the rows back. A failure
+    after the rotation forgets the state.
+- **`ugollm.vision.serve`**: `ugollm.qwen4.serve.main` copied, with the vision parts after the warm-up and the media
+  handler. It refuses other models (Flash-Next is V4), `--sessions` above 1 and the batched modes (V5),
+  `--draft-model`, `--yarn`, a missing mmproj file, and a merger whose width is not the model's.
+- **`server/serve.py`**, in a commit of its own: `--mmproj`, and one dispatch before Qwen4's.
+- **V2's leftovers:**
+  - the identity ids' mapping and its assertion (above);
+  - the grid tables, cached by grid (`Encoder.grid_tables`, at most 256 MiB, least recently used out);
+  - the M-RoPE positions (`Frame`);
+  - the registry, which counts each request's use of a picture; the runner claims it at `begin`;
+  - `--draft-model`, refused.
+- **The vision set** (`ugollm.tg.programs.Programs`, like the batched sets) lives in the directory `vision` of the
+  program directory. Its key covers the session's key, the sources of `ugollm.vision` (hashed), the mmproj file
+  and the shapes. Its root is the session, to which the vision parts are attached before it is restored. Paths are
+  among the classes whose attributes it does not save: Python caches a path's parts in attributes after the set's
+  snapshot, and a set that saved them could not be loaded (found by V3's first load).
+- **`tools/vision_check.py`**: the checks below, on the runner a server builds, on a scratch program directory.
+- **Tests (CPU):** `tests/test_vision_frame.py` (positions against llama.cpp's formula, rows against float64,
+  stretches and calls, and the rotation program on a miniature session), `tests/test_vision_serve.py` (the
+  refusals, the dispatch), and the registry's counts in `tests/test_vision_request.py`.
+
+### 18.2 The references
+
+`tools/vision_check.py refs`, 2026-12-11, through the guard, on scratch copies of main's saved sets (loaded). Each
+prompt is fed as the engine feeds it, then llama.cpp's 16 greedy tokens are fed one at a time. At each position:
+whether our most likely token is llama.cpp's, and the difference of the log-probabilities of llama.cpp's token.
+
+**The gate**, set from the text records against the same llama.cpp (docs/05) before any image ran: the share of
+positions with llama.cpp's top token at least the text record's less 5 points (107/112 and 108/112, so at least
+102 and 103 of 112), and the mean difference at most twice the text record's (0.110 and 0.055).
+
+`UD-Q4_K_XL` (110/112, mean 0.031, max 0.92: passed):
+
+| Prompt | Tokens | Image tokens | Same top | Mean \|Δ log p\| | Max | Top-8 overlap | Encode s | Prefill s |
+|---|---|---|---|---|---|---|---|---|
+| `shapes_64` | 95 | 64 | 16/16 | 0.008 | 0.09 | 0.91 | 0.04 | 0.82 |
+| `shapes_256` | 287 | 256 | 16/16 | 0.020 | 0.18 | 0.88 | 0.13 | 0.98 |
+| `landscape_1024` | 1,055 | 1,024 | 16/16 | 0.034 | 0.27 | 0.90 | 0.59 | 1.81 |
+| `board_4096` | 4,127 | 4,096 | 15/16 | 0.024 | 0.23 | 0.91 | 7.55 | 11.19 |
+| `bars_4x3` | 799 | 768 | 16/16 | 0.054 | 0.57 | 0.84 | 0.52 | 1.64 |
+| `site_crop` | 734 | 703 | 16/16 | 0.010 | 0.13 | 0.92 | 0.47 | 1.56 |
+| `two_images` | 356 | 256 + 64 | 15/16 | 0.067 | 0.92 | 0.93 | 0.16 | 1.12 |
+
+`UD-Q8_K_XL` (112/112, mean 0.011, max 0.26: passed):
+
+| Prompt | Tokens | Image tokens | Same top | Mean \|Δ log p\| | Max | Top-8 overlap | Encode s | Prefill s |
+|---|---|---|---|---|---|---|---|---|
+| `shapes_64` | 95 | 64 | 16/16 | 0.006 | 0.06 | 0.90 | 0.14 | 1.50 |
+| `shapes_256` | 287 | 256 | 16/16 | 0.012 | 0.16 | 0.94 | 0.55 | 1.59 |
+| `landscape_1024` | 1,055 | 1,024 | 16/16 | 0.024 | 0.26 | 0.88 | 0.66 | 1.96 |
+| `board_4096` | 4,127 | 4,096 | 16/16 | 0.007 | 0.07 | 0.91 | 7.83 | 11.56 |
+| `bars_4x3` | 799 | 768 | 16/16 | 0.015 | 0.19 | 0.89 | 0.55 | 1.76 |
+| `site_crop` | 734 | 703 | 16/16 | 0.007 | 0.05 | 0.91 | 0.46 | 1.70 |
+| `two_images` | 356 | 256 + 64 | 16/16 | 0.009 | 0.11 | 0.93 | 0.14 | 1.28 |
+
+- **The prompts' 7 rotations** took 15 and 14 ms in all.
+- **Loaded and built agree:** with the vision set loaded instead of built, `shapes_64` and `board_4096` gave the same
+  numbers to the last digit on both files.
+- **The times are one run each, not speed claims** (rule 7; V7 measures speed). Prefill is the whole prompt fed
+  through the runner, with its encode. The image program has a symbolic length, and tinygrad gives elementwise
+  kernels no workgroup at a symbolic length, so its FFN gate runs several times slower than the static programs'
+  (inferred from the kernels' launch shapes, not timed apart). `board_4096` takes 11.2 s, 7.6 s of it encoding.
+
+### 18.3 The state gate
+
+`tools/vision_check.py state` on `two_images` (356 tokens; images of 256 and 64 tokens two slots apart, the first
+at slot 17): A
+makes the same calls with every call's rows written at llama.cpp's positions and no rotation. B is the production
+run, rotated back by the frame's total afterwards. The deeper ratio is the largest over the blocks after the first.
+
+| Run | First block: never-rotated dims | Rotated dims, worst slot | Block keys, worst block | Keys ratio | Block keys ratio | MTP keys ratio |
+|---|---|---|---|---|---|---|
+| Q4: B | **0** | 7.3e-4 | **9.7e-6** | 1.06 | 1.25 | 1.07 |
+| Q8: B | **0** | 8.6e-4 | **9.7e-6** | 1.11 | 1.25 | 0.99 |
+| Q4: image rows left as `<\|image_pad\|>` | 6.4 | 1.85 | 1.22 | 1.12 | 1.21 | 1.12 |
+| Q4: the past not rotated | 0 | 0.98 | 0.79 | 5.9 | 8.7 | 1.04 |
+| Q4: rows and columns swapped | 0 | 1.95 | 1.55 | 7.7 | 17.2 | 1.02 |
+| Q4: image tokens at plain rows | 0 | 1.92 | 1.59 | 10.3 | 19.2 | 1.08 |
+| Gate (15.1) | 0 | 1e-3 | 1e-6 | ≤ 1.52 | ≤ 1.76 | ≤ 1.31 |
+
+Q8's controls fail by the same margins (within 10% of Q4's).
+
+**The block keys' miss.** V3's runner rotates every cached key by D with the same two rows: back with row 0 and
+forward with row D. A key written at position p then holds the angle fl(p·f) + fl(D·f), where llama.cpp's
+position p + D gives fl((p + D)·f). The two differ by the float32 table's rounding of its angles, up to an ulp of
+the larger. V0's probe rotated back with each slot's own rows (old row p + D, new row p), which undo the forward
+rotation exactly; that is why it measured 1.4e-7 and the gate says 1e-6.
+- **The bound,** from the table itself after the production run: the largest angle, over the slots from the first
+  image on and the 32 pairs, between B's row rotated back and A's row: 1.5e-5 rad. A relative error of a rotated
+  pair is at most its angle error, and the worst block measures 9.7e-6.
+- **Where it falls** (`UD-Q4_K_XL`, run again with the first block split at the first image's call, which starts
+  at slot 17 and writes the key of the block that starts at 16):
+  - the block keys written before that call, rotated forward and back by the same two rows, are within 5.4e-8 (the
+    round trip undoes itself, as V0's 1-round run found: 1.7e-7);
+  - those from the image's block on, written at frame rows and rotated back, are within 9.7e-6;
+  - the half keys: 1.7e-4 before the call, 7.3e-4 from it on.
+  `UD-Q8_K_XL` was not run again with the split.
+- **The half-precision keys** are within the gate (7.3e-4 and 8.6e-4): half's step (4.9e-4) is larger than this
+  rounding.
+- **The table's own rounding grows with position:** an ulp of the angle is about 6e-8 times the position, at the
+  highest frequency. llama.cpp's own table rounds the same way at every position, so this rounding is of the size of
+  the reference's own (inferred from the formula, not measured against llama.cpp's table).
+
+**The deeper ratios.** This prompt's first stretch of text is 17 tokens, and A run in two calls instead of one was
+bit-identical to A. The ratio of "A in other calls" is then 0/0, and the gate compares with V0's measured ratios
+(15.1): 1.27, 1.47 and 1.09, times 1.2. B is within them on both files. "The past not rotated" passes the MTP keys'
+ratio (1.04): the 17 unrotated slots are 5% of the prompt. Its first block misses by three orders.
+
+**A decision for the maintainer:** restate the block keys' line as "within the float32 table's angle bound at the
+prompt's positions" and the deeper lines against V0's ratios, or make the rotation exact (each slot's own rows, as
+V0's probe made them: table slices for text, rows built on the host for image tokens). Asked on 2026-12-11.
+
+### 18.4 Text through the vision runner, and reuse
+
+- **Bitwise:** 1,000 tokens of `AGENTS.md` through the vision runner's image program, against the session's own
+  symbolic program at the same length: logits and every cache bit-identical, on both files.
+- **A text request after an image request,** sharing its first tokens (the system prompt): the state holds rotated
+  keys, so the runner starts over (0 tokens reused). Its logits equal a cold run's bit for bit, on both files.
+- **A second turn that extends an image request** (the image prompt, 8 generated tokens, then 25 new ones): 103 of
+  128 tokens reused, the same top token as a cold run of the whole, KL 3.5e-6 on `UD-Q4_K_XL` and 2.9e-4 on
+  `UD-Q8_K_XL`. The cold run makes other calls, so the two differ by rounding.
+- **The registry** holds no picture after the checks: each was claimed by the prompt that brought it.
+
+### 18.5 The vision set: build time, disk, load
+
+`UD-Q4_K_XL` and `UD-Q8_K_XL`, 2026-12-11, by `tools/vision_check.py`, each built into an empty `vision` directory,
+on a copy of the shared tinygrad kernel cache:
+
+| File | Built in | Encoder | Image prefill | Rotation | On disk | Loaded in |
+|---|---|---|---|---|---|---|
+| `UD-Q4_K_XL` | 110.5 s | 8.8 s | 95.8 s | 0.5 s | 3.5 MB | 7.4 s |
+| `UD-Q8_K_XL` | 103.5 s | 8.8 s | 89.7 s | 0.4 s | 3.3 MB | 6.6 s |
+
+- **V3's first build,** before its kernels were in that copy, took 125.5 s (rotation 6.4 s).
+- **Most of the build is the image prefill program** (87 to 101 s). What takes that time with its kernels in the
+  cache is not measured apart. With an empty kernel cache the encoder's programs took 4.2 to 4.9 minutes
+  (section 10).
+- **A server's first start with `--mmproj`** (18.6) built the same set, under the same key as the tool's: 110.7 s
+  on `UD-Q4_K_XL` and 101.1 s on `UD-Q8_K_XL`, saved in 0.1 s. The next start loaded it in 7.7 s.
+- **The text sets load as they are:** the base set's key is unchanged by V3, and every run loaded main's sets.
+
+### 18.6 The proofs of section 8
+
+HANDOFF.md, 3.3, on 2026-12-11. Main before V3 (d5b690c, a worktree run with main's venv) against the change (main
+with V3's commits), one server at a time, on one scratch copy of main's saved sets (`programs-qwen4` and
+`programs`, `verify/` included). Each server took the 8 greedy requests of `tools/agent_bench.py`.
+
+| File | Flags | Request lines |
+|---|---|---|
+| Qwen4 `UD-Q4_K_XL` | `--sessions 8 --batch-verify` | IDENTICAL |
+| Qwen4 `UD-Q8_K_XL` | `--sessions 8 --batch-verify` | IDENTICAL |
+| Flash-Next `UD-Q4_K_XL` | `--draft-temperature 1 --sessions 4 --batch-verify` | IDENTICAL |
+| Qwen4 `UD-Q8_K_XL` | one session; the change with `--mmproj` | IDENTICAL |
+| Qwen4 `UD-Q4_K_XL` | one session; the change with `--mmproj` | main's 3 starts differ from each other; the change's 2 starts equal each other and main's third |
+
+- **Saved sets:** every server loaded main's base set, and the batched ones their `verify/` sets. None built any.
+- **Qwen4 `UD-Q4_K_XL`, one session:** main's starts part from request 4 or 5 on, by a cycle or a few accepted
+  drafts, then in output. This is the variation between starts that HANDOFF.md records. The change's lines equal
+  one of main's starts, so no difference is left to the change.
+- **The image request** after each `--mmproj` replay: `shapes_64` through `/v1/chat/completions`, greedy,
+  16 tokens. Its reasoning text is llama.cpp's 16 tokens exactly, on both files. The first two requests sent a
+  system turn of their own, which Qwen4's chat format adds anyway: 108 prompt tokens instead of 95, and the same
+  16 tokens. The third sent none: 95 tokens, as llama.cpp's.
+- **Memory** (`FLOOR_GIB=10`): the lowest free memory with `--mmproj` was 40.2 GiB on `UD-Q4_K_XL` and 26.7 GiB on
+  `UD-Q8_K_XL`, against 45.3 and 31.3 GiB for main's single session.
+- **The goldens were not run.** V3 changes no file that the golden tests execute. It adds `ugollm.vision`'s new
+  files, the encoder's factory and grid tables, the registry's counts, `--mmproj` and its dispatch in
+  `server/serve.py`, tests and a tool. The replays above run the one shared change, `server/serve.py`, on all three
+  files.
+- **The CPU suite:** 437 passed, with ruff, the format check and mypy, before the commits.
+
+### 18.7 What V3 leaves
+
+- **The block keys' gate** (18.3): the maintainer's decision.
+- **For V5:** a request that never starts (refused by a full queue, cancelled or timed out while waiting) leaves its
+  pictures' counts in the registry, and their pixels with them. They are to be freed when the engine drops a
+  request.
+- **Not V3's:** Qwen4's single session varies from start to start (18.6), on main as before.
+- **For V6:** a prompt that does not extend the state starts over when the state holds an image.
+- **For V7:** the image program's symbolic length (18.2).
+- **For V4:** Flash-Next, copied where it differs.
