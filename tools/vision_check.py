@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Steps V3 and V4 of docs/08-vision.md, on Qwen4-35B-A3B and Qwen3.8-Flash-Next: images through the runner a server
+"""Steps V3 to V5 of docs/08-vision.md, on Qwen4-35B-A3B and Qwen3.8-Flash-Next: images through the runner a server
 with `--mmproj` runs.
 
-    tools/vision_check.py MODEL --program-cache DIR --out FILE.json [--mmproj FILE] [checks ...]
+    tools/vision_check.py MODEL --program-cache DIR --out FILE.json [--mmproj FILE] [--sessions N] [checks ...]
 
 The runner, its session and the vision parts are built as `ugollm serve MODEL --mmproj FILE` builds them
 (`ugollm.vision.serve` for Qwen4-35B-A3B, `ugollm.vision_flash.serve` for Flash-Next), on DIR, a scratch copy of
@@ -33,6 +33,18 @@ checks, in the order given:
             (the state holds rotated keys, so it must start over), and a second turn that extends the image
             request runs only its new tokens and agrees with a cold run of the whole (within the reference gate's
             rounding: other calls).
+  beside    (with --sessions) two text sessions, session 0 (the one the vision parts were made on) and the next
+            free one, decode in batched cycles (--beside-cycles after each call) between the image session's calls
+            of an image prompt (--beside-prompt, or long: the state check's long layout), fed as the engine feeds
+            it (calls of a chunk): their cycles' rows equal, bit for bit, those of the same schedule without the
+            image session's calls, and the image session's logits those of its calls run without the cycles
+            between them (section 9.5's table writes, put back after each call, the rotations, and each session's
+            copies of the vision programs).
+
+With --sessions N (step V5) the sessions, their runners, batched programs and vision parts are built as `ugollm serve
+MODEL --mmproj FILE --sessions N --batch-verify` builds them (`ugollm.vision_sessions.serve.make`), and the checks
+run on session --session (1 by default: not the one the vision parts were made on), its positions backed before each
+call as the engine backs them. The tool cannot stop before a build then: DIR must hold the sets.
 
 The gate (set from docs/05-qwen4-35b-a3b.md's text records against the same llama.cpp, before any image ran): on
 the 112 positions of a file's 7 prompts, the share of positions with llama.cpp's most likely token at least that of
@@ -87,6 +99,10 @@ def main() -> int:
         default="two_images",
         help="a reference prompt's name, or long: over 16,384 slots of documents, then two images apart",
     )
+    ap.add_argument("--sessions", type=int, default=0, help="as `--sessions N --batch-verify` (0: one session)")
+    ap.add_argument("--session", type=int, default=1, help="with --sessions: the session the checks run on")
+    ap.add_argument("--beside-prompt", default="board_4096", help="the beside check's image prompt, or long")
+    ap.add_argument("--beside-cycles", type=int, default=4, help="the beside check's cycles after each image call")
     ap.add_argument("checks", nargs="*", default=["refs", "state", "bitwise", "reuse"])
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
@@ -119,10 +135,27 @@ def main() -> int:
     from ugollm.vision.runner import VisionRunner
     from ugollm.vision_flash import serve as flash_serve
     from ugollm.vision_flash.runner import FlashVisionRunner
+    from ugollm.vision_sessions import serve as vs_serve
+    from ugollm.vision_sessions.runner import FlashVisionSessionRunner, VisionSessionRunner
     from ugollm.weights import gguf
 
     flash = not qwen4.handles(path)  # Qwen3.8-Flash-Next (ugollm.vision_flash)
-    if flash:  # the arguments `ugollm serve MODEL --mmproj FILE --program-cache DIR` has, for its refusals and runner
+    sessions = args.sessions > 0
+    if sessions:  # as `ugollm serve MODEL --mmproj FILE --program-cache DIR --sessions N --batch-verify` (production's)
+        import logging
+
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", datefmt="%H:%M:%S")
+        serve_parser = argparse.ArgumentParser()
+        base_serve.add_parser(serve_parser.add_subparsers())
+        argv = ["serve", str(path), "--mmproj", str(mmproj), "--program-cache", str(args.program_cache)]
+        argv += ["--sessions", str(args.sessions), "--batch-verify"] + (["--draft-temperature", "1"] if flash else [])
+        serve_args = serve_parser.parse_args(argv)
+        why = vs_serve.refusal(serve_args, path)
+        if why is not None:
+            raise SystemExit(why)
+        if not 0 < args.session < args.sessions:
+            raise SystemExit(f"--session: 1 to {args.sessions - 1}")
+    elif flash:  # the arguments `ugollm serve MODEL --mmproj FILE --program-cache DIR` has, for its refusals and runner
         serve_parser = argparse.ArgumentParser()
         base_serve.add_parser(serve_parser.add_subparsers())
         serve_args = serve_parser.parse_args(
@@ -136,7 +169,12 @@ def main() -> int:
     context = int(kv[f"{kv['general.architecture']}.context_length"])
     results: dict[str, Any] = {"model": path.name, "mmproj": mmproj.name, "date": time.strftime("%Y-%m-%d")}
 
-    class Runner(FlashVisionRunner if flash else VisionRunner):  # type: ignore[misc]
+    if sessions:
+        base_runner: Any = FlashVisionSessionRunner if flash else VisionSessionRunner
+    else:
+        base_runner = FlashVisionRunner if flash else VisionRunner
+
+    class Runner(base_runner):  # type: ignore[misc,valid-type]
         """The production runner, with the switches the state check and its controls need."""
 
         mode = "production"  # "true": A, llama.cpp's positions in every call and no rotation
@@ -158,6 +196,18 @@ def main() -> int:
                 self.log.append(("write", a, b, a // v_frame.BLOCK * v_frame.BLOCK, self.frame.total))
             return out
 
+        def begin(self, tokens: Any) -> int:
+            if sessions:  # a sessions runner drops a prompt's pictures once fed: each run brings them again, as a
+                for _, _, ident in v_request.spans([int(t) for t in tokens]):  # request's media handler would
+                    if ident in known and self.registry.picture(ident) is None:
+                        self.registry.add(known[ident])
+            return int(super().begin(tokens))
+
+        def feed(self, tokens: Any, following: int | None = None) -> Any:
+            if sessions:  # backed as the engine backs a session before each call (`Engine._grow`)
+                back(self, len(tokens))
+            return super().feed(tokens, following)
+
         def _run_prompt(self, ids: list[int], following: int | None, final: bool) -> Any:
             if self.log is not None:
                 here = len(self.tokens)
@@ -176,6 +226,15 @@ def main() -> int:
                 return super()._run_prompt(ids, following, final)
             finally:
                 self.vision.write_rows(here, own)
+
+    known: dict[int, Any] = {}  # the pictures of the prompts made here, by identity id
+
+    def back(r: Any, more: int, end: int = 0) -> None:
+        """Back session `r`'s positions to reach `more` tokens past where it stands (`SessionRunner.reach`), and at
+        least `end`; stops the check when the pool has no room."""
+        pool = r.contexts.pool
+        if not pool.grow(r.index, max(r.reach(more), end)):
+            raise SystemExit(f"session {r.index}: no room for positions up to {max(r.reach(more), end)}")
 
     def image_call_variant(r: Runner, a: int, b: int) -> Any:
         """`VisionRunner._image_call` with the state check's switches (`Runner.mode`, `Runner.control`)."""
@@ -215,7 +274,11 @@ def main() -> int:
         return np.asarray(logits[0])
 
     t0 = time.perf_counter()
-    if flash:
+    made_sessions: Any = None
+    if sessions:
+        made_sessions = vs_serve.make(serve_args, path, cls=Runner)
+        runner = made_sessions.runners[args.session]
+    elif flash:
         runner = flash_serve.make_runner(serve_args, path, cls=Runner)
     else:
         runner = Runner(
@@ -237,7 +300,8 @@ def main() -> int:
         f"loaded {path.name} in {time.perf_counter() - t0:.0f} s,",
         f"{len(s.programs.loaded)} programs from {s.programs.path}",
     )
-    runner.warmup()
+    if not sessions:
+        runner.warmup()
     tokenizer: Any = GGUFTokenizer(runner.kv) if flash else Qwen4Tokenizer(runner.kv)
     pad = tokenizer.special_tokens[v_request.IMAGE_PAD]
 
@@ -248,23 +312,36 @@ def main() -> int:
         return list(tokenizer.encode_ordinary(text))
 
     t1 = time.perf_counter()
-    vision = runner.attach(mmproj, args.program_cache / "vision", pad)
-    made = vision.programs
-    print(f"vision set: {'loaded' if made.restored else 'building'} ({made.note or made.path})")
-    stages = vision.warmup()
-    runner.forget()
-    made.save()
-    build = time.perf_counter() - t1
+    if sessions:  # made with the sessions (`ugollm.vision_sessions.serve._vision`)
+        vision, notes = made_sessions.vision, made_sessions.notes
+        made = vision.programs
+        stages, build, restored = notes["stages"], notes["seconds"], notes["restored"]
+        results["sessions"] = {
+            "sessions": args.sessions,
+            "session": args.session,
+            "vision taken GiB": round(notes["taken"] / 2**30, 2),
+            "copied": notes["holding"],
+            "positions": made_sessions.contexts.pool.budget // made_sessions.contexts.pool.per_position,
+        }
+    else:
+        vision = runner.attach(mmproj, args.program_cache / "vision", pad)
+        made = vision.programs
+        print(f"vision set: {'loaded' if made.restored else 'building'} ({made.note or made.path})")
+        restored = made.restored
+        stages = vision.warmup()
+        runner.forget()
+        made.save()
+        build = time.perf_counter() - t1
     size = (made.path / "programs.pkl").stat().st_size if made.path and (made.path / "programs.pkl").exists() else 0
     results["vision_set"] = {
-        "restored": made.restored,
+        "restored": restored,
         "seconds": round(build, 1),
         "stages": {k: round(v, 1) for k, v in stages.items()},
         "bytes": size,
         "path": str(made.path),
         "note": made.note,
     }
-    print(f"vision set {'loaded' if made.restored else 'built'} in {build:.1f} s ({stages}), {size / 1e6:.0f} MB")
+    print(f"vision set {'loaded' if restored else 'built'} in {build:.1f} s ({stages}), {size / 1e6:.0f} MB")
 
     record = json.loads(golden_file.read_text())
     chosen = [p for p in args.prompts.split(",") if p] or list(record["prompts"])
@@ -277,6 +354,7 @@ def main() -> int:
         at = [i for i, t in enumerate(ids) if t == pad]
         assert len(at) == len(pictures)
         idents = [runner.registry.add(pic) for pic in pictures]
+        known.update(zip(idents, pictures, strict=True))
         out = v_request.expand(ids, at, idents, [pic.tokens for pic in pictures])
         assert len(out) == p["evaluated"], (len(out), p["evaluated"])
         return out
@@ -308,6 +386,7 @@ def main() -> int:
         ids = head + docs[:take]
         for k, pic in enumerate(pictures):
             ident = runner.registry.add(pic)
+            known[ident] = pic
             ids += [special[v_request.VISION_START], *([ident] * pic.tokens), special[v_request.VISION_END]]
             ids += between if k == 0 else tail
         return ids
@@ -610,6 +689,9 @@ def main() -> int:
         elif check == "bitwise":
             ids = tokenizer.encode((REPO / "AGENTS.md").read_text())[:1000]
             runner.forget()
+            if sessions:  # the session's own places active (the calls below go to the session directly)
+                back(runner, len(ids))
+                runner._hold()
             s.reset()
             l1 = np.array(s.prefill(ids, wait_each=False, following=ids[-1], ends=False), dtype=np.float32)
             s1 = state(len(ids))
@@ -668,6 +750,94 @@ def main() -> int:
             }
             print(json.dumps(results["reuse"]))
             runner.forget()
+        elif check == "beside":
+            if not sessions:
+                raise SystemExit("beside: with --sessions")
+            from ugollm.engine.sampling import Sampler, SamplingParams
+
+            batch = made_sessions.batch
+            texts = [i for i in range(args.sessions) if i != args.session][:2]
+            if len(texts) < 2 or 2 not in batch.counts:
+                raise SystemExit("beside: two text sessions beside --session, and batched programs of 2 sessions")
+            if args.beside_prompt == "long":
+                beside_prompt = long_prompt()
+            else:
+                beside_prompt = prompt_ids(record["prompts"][args.beside_prompt])
+            readers = [made_sessions.runners[i] for i in texts]
+            docs = tokenizer.encode((REPO / "HANDOFF.md").read_text())
+            text_prompts = [docs[:1500], docs[1500:2900]]
+            greedy = SamplingParams(temperature=0)
+            R = batch.K[2] + 1
+            calls = -(-len(beside_prompt) // runner.chunk)
+
+            def schedule(
+                image: bool,
+                text: bool,
+                readers: list[Any] = readers,
+                texts: list[int] = texts,
+                text_prompts: list[list[int]] = text_prompts,
+                greedy: Any = greedy,
+                batch: Any = batch,
+                R: int = R,
+                calls: int = calls,
+                image_prompt: list[int] = beside_prompt,
+            ) -> tuple[list[tuple[Any, int]], Any]:
+                """The image session's prompt in calls of a chunk (as the engine feeds it) and/or, after each,
+                --beside-cycles batched cycles of the two text sessions (prefilled first): the cycles' rows and
+                accepted counts, and the image session's logits after its prompt."""
+                for r in (*readers, runner):
+                    r.forget()
+                last: list[int] = []
+                samplers = []
+                for r, prompt in zip(readers, text_prompts, strict=True):
+                    if text:
+                        r.begin(prompt)
+                        last.append(int(np.argmax(r.feed(prompt, None))))
+                        samplers.append(Sampler(greedy, prompt))
+                fed = runner.begin(image_prompt) if image else 0
+                out: list[tuple[Any, int]] = []
+                logits = None
+                for _ in range(calls):
+                    if image and fed < len(image_prompt):
+                        piece = image_prompt[fed : fed + runner.chunk]
+                        end = fed + len(piece)
+                        logits = runner.feed(piece, image_prompt[end] if end < len(image_prompt) else None)
+                        logits = np.array(logits, dtype=np.float32)
+                        fed = end
+                    for _ in range(args.beside_cycles if text else 0):
+                        for r in readers:  # as `Engine._grow` backs a decoding request
+                            back(r, 0)
+                        got = batch.cycle(texts, last, [sm.device_rows(R) for sm in samplers])
+                        for j, (rows, n) in enumerate(got):  # as `VerifyEngine._cycle` records them
+                            out.append((np.array(rows[: n + 1]).copy(), int(n)))
+                            last[j] = [samplers[j].from_device(rows[k]) for k in range(n + 1)][-1].token
+                synchronize()
+                return out, logits
+
+            with_image, image_logits = schedule(image=True, text=True)
+            without_image, _ = schedule(image=False, text=True)
+            _, image_alone = schedule(image=True, text=False)
+            same_rows = len(with_image) == len(without_image) and all(
+                n1 == n2 and np.array_equal(r1, r2)
+                for (r1, n1), (r2, n2) in zip(with_image, without_image, strict=True)
+            )
+            same_image = bool(np.array_equal(image_logits, image_alone))
+            results["beside"] = {
+                "prompt": args.beside_prompt,
+                "image session": args.session,
+                "text sessions": texts,
+                "tokens": len(beside_prompt),
+                "calls": calls,
+                "cycles": len(with_image) // 2,
+                "text tokens": sum(n + 1 for _, n in with_image),
+                "text rows identical without the image calls": bool(same_rows),
+                "image logits identical without the cycles": same_image,
+                "image logits max diff": float(np.max(np.abs(image_logits - image_alone))),
+                "passed": bool(same_rows and same_image),
+            }
+            print(json.dumps(results["beside"]), "->", "PASS" if results["beside"]["passed"] else "FAIL")
+            for r in (*readers, runner):
+                r.forget()
         else:
             raise SystemExit(f"unknown check {check}")
         args.out.write_text(json.dumps(results, indent=1))
