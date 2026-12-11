@@ -217,10 +217,13 @@ def main() -> int:
             return out
 
         def begin(self, tokens: Any) -> int:
-            if sessions:  # a sessions runner drops a prompt's pictures once fed: each run brings them again, as a
-                for _, _, ident in v_request.spans([int(t) for t in tokens]):  # request's media handler would
-                    if ident in known and self.registry.picture(ident) is None:
-                        self.registry.add(known[ident])
+            # a request's media handler brings its pictures again: here, those neither the registry nor the runner
+            # keeps (a sessions runner drops a prompt's pictures once fed; one session keeps the last prompt's, but
+            # not across a prompt without them, as V6's resume check sends)
+            for _, _, ident in v_request.spans([int(t) for t in tokens]):
+                kept = self.registry.picture(ident) is not None or (not sessions and ident in self._pictures)
+                if ident in known and not kept:
+                    self.registry.add(known[ident])
             return int(super().begin(tokens))
 
         def feed(self, tokens: Any, following: int | None = None) -> Any:
