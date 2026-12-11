@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Steps V3 to V5 of docs/08-vision.md, on Qwen4-35B-A3B and Qwen3.8-Flash-Next: images through the runner a server
+"""Steps V3 to V6 of docs/08-vision.md, on Qwen4-35B-A3B and Qwen3.8-Flash-Next: images through the runner a server
 with `--mmproj` runs.
 
     tools/vision_check.py MODEL --program-cache DIR --out FILE.json [--mmproj FILE] [--sessions N] [checks ...]
 
 The runner, its session and the vision parts are built as `ugollm serve MODEL --mmproj FILE` builds them
-(`ugollm.vision.serve` for Qwen4-35B-A3B, `ugollm.vision_flash.serve` for Flash-Next), on DIR, a scratch copy of
+(`ugollm.vision_reuse.serve`: V6's runners over `ugollm.vision.serve`'s for Qwen4-35B-A3B and
+`ugollm.vision_flash.serve`'s for Flash-Next), on DIR, a scratch copy of
 the saved program directory: the session's own set must load from it (the tool stops before any call otherwise: a
 build takes 13 to 21 minutes); the vision set is built in DIR/vision on the first run and loaded by the next. The
 checks, in the order given:
 
   refs      V0's references (tests/golden/vision/<file>.json, llama.cpp v1.1.1 on the CPU): each prompt fed as the
-            engine feeds it, then llama.cpp's 16 greedy tokens fed one at a time (the decode program). At each of
-            the 16 positions: whether our most likely token is llama.cpp's, and the difference of the log
-            probabilities of llama.cpp's token. Compared with the gate below.
+            engine feeds it, from a forgotten state (V3 to V5 started every one over), then llama.cpp's 16 greedy
+            tokens fed one at a time (the decode program). At each of the 16 positions: whether our most likely
+            token is llama.cpp's, and the difference of the log probabilities of llama.cpp's token. Compared with
+            the gate below.
   state     the frame shift on an image prompt, against a run with llama.cpp's own positions: "A" makes the same
             calls with every call's rotary rows written at llama.cpp's positions and no rotation; the production
             run ("B") is rotated back by the frame's total afterwards. The gate (section 15.1, its rotated lines
@@ -30,9 +32,24 @@ checks, in the order given:
   bitwise   a text-only call through the image program against the session's own program (a symbolic call of
             the same length): logits and caches compared bit for bit (section 14).
   reuse     after an image request: a text request that shares its first tokens equals a cold run bit for bit
-            (the state holds rotated keys, so it must start over), and a second turn that extends the image
-            request runs only its new tokens and agrees with a cold run of the whole (within the reference gate's
-            rounding: other calls).
+            (no checkpoint of the image request lies in the tokens they share, so it starts over), and a second
+            turn that extends the image request runs only its new tokens and agrees with a cold run of the whole
+            (within the reference gate's rounding: other calls).
+  resume    (V6) each reference prompt resumed from a checkpoint of an earlier request, then llama.cpp's 16 tokens,
+            held to the refs gate, and against a cold run (same top token, KL): at the end of its last image's
+            stretch (the earlier request asked another question); inside its first image (a checkpoint the tool
+            takes there, the request's others dropped: a server takes none inside an image); before its images
+            after a text-only request (the same checkpoint and calls as the next two, nothing rotated: their
+            control); before its images after an edit (an earlier request had one more user message; the keys
+            rotated back), against the control too; and with its
+            first image's place taken by another image of the same size in the earlier request (none of the image's
+            positions reused). In none may an image the checkpoint lies after join the frame again. Then
+            conversations built here: a side request, then the conversation again (a jump past the positions the
+            side request overwrote, the keys before it rotated forward); another conversation taking the session
+            over (bit for bit a cold run); the keys before an edit, rotated back at the load, against themselves
+            before the image rotated them (the never-rotated dimensions bit for bit, the rotated within 1e-3 a
+            slot, the block keys within 1e-6: V0's lines), with controls that must fail (the load's rotation
+            skipped, doubled), and 8 rounds of edits there and back (V0's accumulation, section 15.1).
   beside    (with --sessions) two text sessions, session 0 (the one the vision parts were made on) and the next
             free one, decode in batched cycles (--beside-cycles after each call) between the image session's calls
             of an image prompt (--beside-prompt, or long: the state check's long layout), fed as the engine feeds
@@ -103,7 +120,7 @@ def main() -> int:
     ap.add_argument("--session", type=int, default=1, help="with --sessions: the session the checks run on")
     ap.add_argument("--beside-prompt", default="board_4096", help="the beside check's image prompt, or long")
     ap.add_argument("--beside-cycles", type=int, default=4, help="the beside check's cycles after each image call")
-    ap.add_argument("checks", nargs="*", default=["refs", "state", "bitwise", "reuse"])
+    ap.add_argument("checks", nargs="*", default=["refs", "state", "bitwise", "reuse", "resume"])
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
     os.environ.setdefault("JITBEAM", "2")  # as both models' servers set it before tinygrad loads (it is in the key)
@@ -132,11 +149,14 @@ def main() -> int:
     from ugollm.vision import frame as v_frame
     from ugollm.vision import image as v_image
     from ugollm.vision import request as v_request
-    from ugollm.vision.runner import VisionRunner
     from ugollm.vision_flash import serve as flash_serve
-    from ugollm.vision_flash.runner import FlashVisionRunner
+    from ugollm.vision_reuse.runner import (
+        ReuseFlashVisionRunner,
+        ReuseFlashVisionSessionRunner,
+        ReuseVisionRunner,
+        ReuseVisionSessionRunner,
+    )
     from ugollm.vision_sessions import serve as vs_serve
-    from ugollm.vision_sessions.runner import FlashVisionSessionRunner, VisionSessionRunner
     from ugollm.weights import gguf
 
     flash = not qwen4.handles(path)  # Qwen3.8-Flash-Next (ugollm.vision_flash)
@@ -169,10 +189,10 @@ def main() -> int:
     context = int(kv[f"{kv['general.architecture']}.context_length"])
     results: dict[str, Any] = {"model": path.name, "mmproj": mmproj.name, "date": time.strftime("%Y-%m-%d")}
 
-    if sessions:
-        base_runner: Any = FlashVisionSessionRunner if flash else VisionSessionRunner
+    if sessions:  # the runners `ugollm.vision_reuse.serve` makes (step V6)
+        base_runner: Any = ReuseFlashVisionSessionRunner if flash else ReuseVisionSessionRunner
     else:
-        base_runner = FlashVisionRunner if flash else VisionRunner
+        base_runner = ReuseFlashVisionRunner if flash else ReuseVisionRunner
 
     class Runner(base_runner):  # type: ignore[misc,valid-type]
         """The production runner, with the switches the state check and its controls need."""
@@ -477,6 +497,7 @@ def main() -> int:
             for name in chosen:
                 p = record["prompts"][name]
                 prompt = prompt_ids(p)
+                runner.forget()  # cold, as in V3 to V5 (a prompt may now resume from an earlier one's checkpoint)
                 enc0, encs0 = runner.encodes, runner.encode_seconds
                 logits, seconds = run_prompt(prompt)
                 encoded = runner.encode_seconds - encs0
@@ -750,6 +771,454 @@ def main() -> int:
             }
             print(json.dumps(results["reuse"]))
             runner.forget()
+        elif check == "resume":
+            import hashlib
+
+            special = tokenizer.special_tokens
+            text_top, text_mean = TEXT_GATE[label]
+            kl_line = 1e-2  # V0's spread of A in other calls, KL 1e-3 to 1e-2 (section 15.1)
+
+            def feed_prompt(
+                prompt: list[int], mark: int = 0, at_mark: Any = None, after_begin: Any = None
+            ) -> dict[str, Any]:
+                """`prompt` fed as the engine feeds it (slices of 4 chunks from where `begin` puts the state), cut
+                also at `mark`, where a checkpoint is taken as `_checkpoint` takes one and `at_mark` called;
+                `after_begin` is called after `begin`. The logits after it, where `begin` put the state, the loads,
+                the key ranges realigned, and the images listed after `begin` and at the end."""
+                before = (runner.realigns, runner.realigned_loads)
+                loads: list[int] = []
+                original = runner._load
+
+                def spy(checkpoint: Any) -> None:
+                    loads.append(int(checkpoint.pos))
+                    original(checkpoint)
+
+                runner._load = spy
+                try:
+                    fed = start = runner.begin(prompt)
+                    if runner._begin_error is not None:
+                        raise SystemExit(f"resume: begin failed: {runner._begin_error}")
+                    listed = [(p.identity, p.first) for p in runner.frame.images]
+                    if after_begin is not None:
+                        after_begin()
+                    logits = None
+                    while fed < len(prompt):
+                        end = min(fed + 4 * runner.chunk, len(prompt))
+                        if fed < mark < end:
+                            end = mark
+                        out = runner.feed(prompt[fed:end], prompt[end] if end < len(prompt) else None)
+                        if len(out):
+                            logits = out
+                        fed = end
+                        if mark and fed == mark:
+                            if len(runner.tokens) != mark:
+                                raise SystemExit(f"resume: {len(runner.tokens)} tokens held at the mark {mark}")
+                            runner._checkpoint(prompt=True)
+                            if at_mark is not None:
+                                at_mark()
+                    synchronize()
+                finally:
+                    del runner._load  # the class's again
+                if logits is None or not np.isfinite(np.asarray(logits, dtype=np.float32)).all():
+                    raise SystemExit("resume: no logits, or non-finite ones")
+                return {
+                    "logits": np.array(logits, dtype=np.float32),
+                    "start": int(start),
+                    "reused": int(runner.reused),
+                    "loads": loads,
+                    "realigned": runner.realigns - before[0],
+                    "realigned loads": runner.realigned_loads - before[1],
+                    "listed": listed,
+                    "held": [(p.identity, p.first) for p in runner.frame.images],
+                }
+
+            def follow(p: dict[str, Any], logits: Any) -> tuple[int, list[float]]:
+                """llama.cpp's 16 greedy tokens fed one at a time after the prompt: the positions where our most likely
+                token is llama.cpp's, and the differences of the log probabilities of llama.cpp's tokens."""
+                agree, diffs = 0, []
+                for step in p["steps"]:
+                    lp = log_softmax(logits)
+                    tok = int(step["token"])
+                    agree += int(int(np.argmax(lp)) == tok)
+                    diffs.append(abs(float(lp[tok]) - float(step["logprob"])))
+                    logits = np.array(runner.feed([tok]), dtype=np.float32)
+                    if not np.isfinite(logits).all():
+                        raise SystemExit("resume: non-finite logits")
+                return agree, diffs
+
+            def against(resumed: Any, cold: Any) -> dict[str, Any]:
+                la, lb = log_softmax(resumed), log_softmax(cold)
+                return {
+                    "same top as cold": bool(int(np.argmax(la)) == int(np.argmax(lb))),
+                    "kl to cold": float(np.sum(np.exp(lb) * (lb - la))),
+                    "identical to cold": bool(np.array_equal(resumed, cold)),
+                }
+
+            def greedy(logits: Any, k: int) -> list[int]:
+                """`k` tokens generated greedily after `logits`, fed one at a time."""
+                out = []
+                for _ in range(k):
+                    tok = int(np.argmax(logits))
+                    out.append(tok)
+                    logits = np.array(runner.feed([tok]), dtype=np.float32)
+                return out
+
+            def mirrored(pic: Any) -> Any:
+                """Another picture of the same size: `pic` mirrored (another identity, the same grid)."""
+                pixels = np.ascontiguousarray(pic.pixels[:, ::-1])
+                return v_image.Picture(pixels, hashlib.sha256(b"mirrored" + pic.digest).digest())
+
+            def where(pos: int, found: list[tuple[int, int, int]], n: int) -> str:
+                """Where `pos` lies against the prompt's images."""
+                stretches = v_frame.stretches(found, n)
+                for k, (first, count, _) in enumerate(found, 1):
+                    if first < pos < first + count:
+                        return f"inside image {k}, at {pos - first} of {count}"
+                for st in stretches:
+                    if st.images_end <= pos <= st.end:
+                        return f"{pos - st.images_end} after an image's last token (its stretch ends {st.end - pos} on)"
+                before = [first for first, _, _ in found if first > pos]
+                return (
+                    f"{before[0] - pos} before image {len(found) - len(before) + 1}" if before else "after the images"
+                )
+
+            def round_trip(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+                """Keys (`state`'s) against the same keys after other rotations, over every attention block and MTP
+                given: the never-rotated dimensions' largest difference, the rotated dimensions' worst slot and RMS
+                (relative), the block keys' worst block (relative)."""
+                other, slot_, rms, block = 0.0, 0.0, 0.0, 0.0
+                axes: tuple[int, ...]
+                for key in a:
+                    x, y = a[key].astype(np.float32), b[key].astype(np.float32)
+                    if key.endswith(".k"):
+                        xr, yr, xo, yo, axes = x[..., :rope], y[..., :rope], x[..., rope:], y[..., rope:], (0, 1, 3)
+                    else:
+                        xr, yr, xo, yo, axes = x[:, :rope], y[:, :rope], x[:, rope:], y[:, rope:], (0, 1)
+                    if xo.size:
+                        other = max(other, float(np.max(np.abs(xo - yo))))
+                    num = np.sqrt(np.sum((xr - yr) ** 2, axis=axes))
+                    worst_ = float(np.max(num / np.maximum(np.sqrt(np.sum(xr**2, axis=axes)), 1e-30)))
+                    if key.endswith(".k"):
+                        slot_ = max(slot_, worst_)
+                        rel = float(np.sqrt(np.mean((xr - yr) ** 2)) / max(float(np.sqrt(np.mean(xr**2))), 1e-30))
+                        rms = max(rms, rel)
+                    else:
+                        block = max(block, worst_)
+                return {
+                    "identical": all(np.array_equal(a[k], b[k]) for k in a),
+                    "never-rotated max|d|": other,
+                    "rotated worst slot": slot_,
+                    "rotated rms": rms,
+                    "block keys worst block": block,
+                    "within V0's lines": bool(other == 0 and slot_ <= 1e-3 and block <= 1e-6),
+                }
+
+            def same_calls(c: dict[str, Any], e: dict[str, Any], cut: int) -> dict[str, Any]:
+                """A state after the prompt against the control's, both from the same checkpoint at `cut` and the
+                same calls, only the keys before `cut` taken there and back by a rotation: in the first attention
+                block (only layers without positions before it) every key from `cut` on bit for bit, and the block
+                keys of the blocks that start there; before it, the round trip's rounding (V0's lines); deeper, each
+                family's rotated/never-rotated ratio within 1.2x V0's (15.1), as the state check."""
+                kc, ke = c["blk0.k"], e["blk0.k"]
+                differ = np.any(kc[:, :, cut:] != ke[:, :, cut:], axis=(0, 1, 3))
+                out: dict[str, Any] = {"first keys from the checkpoint identical": not bool(differ.any())}
+                if differ.any():
+                    out["first differing slot"] = cut + int(np.argmax(differ))
+                before_c, before_e = {"blk0.k": kc[:, :, :cut]}, {"blk0.k": ke[:, :, :cut]}
+                if "blk0.blockkeys" in c:
+                    b0 = -(-cut // v_frame.BLOCK)
+                    bc, be = c["blk0.blockkeys"], e["blk0.blockkeys"]
+                    out["first block keys from the checkpoint identical"] = bool(
+                        np.array_equal(bc[:, :, b0:], be[:, :, b0:])
+                    )
+                    before_c["blk0.blockkeys"], before_e["blk0.blockkeys"] = bc[:, :, :b0], be[:, :, :b0]
+                out["first block before the checkpoint"] = round_trip(before_c, before_e)
+                v0 = V0_RATIOS["flash" if flash else "qwen4"]
+                ratios = compare_states(c, e)["ratios"]
+                out["deeper ratios"] = ratios
+                deep = all(v <= 1.2 * v0[f] for f, v in ratios.items() if f in v0)
+                out["as predicted"] = bool(
+                    out["first keys from the checkpoint identical"]
+                    and out.get("first block keys from the checkpoint identical", True)
+                    and out["first block before the checkpoint"]["within V0's lines"]
+                    and deep
+                )
+                return out
+
+            # ---- A: the reference prompts, resumed
+            rendered = record["prompts"]["two_images"]["text"]
+            user_tag, ask = "<|im_start|>user\n", "<|im_end|>\n<|im_start|>assistant\n"
+            closing = rendered[rendered.rindex(ask) :]
+            unrotated: Any = None
+            at_load: dict[str, Any] = {}  # the edit's keys before the image rotated them, and after the load
+            after_prompt: dict[str, Any] = {}  # the states after the prompt of the edit and of its control
+            variants = (
+                "at the stretch end",
+                "inside an image",
+                "text before the images",
+                "edit before the images",
+                "another image",
+            )
+            table: dict[str, list[dict[str, Any]]] = {v: [] for v in ("cold", *variants)}
+            for name in chosen:
+                p = record["prompts"][name]
+                ids = prompt_ids(p)
+                n = len(ids)
+                found = v_request.spans(ids)
+                first, count, ident = found[0]
+                end = v_frame.stretches(found, n)[-1].end  # where the last image's stretch ends
+                user = max(i for i in range(first) if ids[i] == special["<|im_start|>"])  # the user turn
+                runner.forget()
+                runner.mode = "true"  # A: llama.cpp's positions in every call, nothing rotated (the state check's)
+                try:
+                    true_logits = feed_prompt(ids)["logits"]
+                finally:
+                    runner.mode = "production"
+                runner.forget()
+                cold = feed_prompt(ids)
+                cold_logits = cold["logits"]
+                agree, diffs = follow(p, cold_logits)
+                to_a = against(cold_logits, true_logits)
+                table["cold"].append(
+                    {
+                        "prompt": name,
+                        "same_top": agree,
+                        "mean_lp_diff": float(np.mean(diffs)),
+                        "same top as A": to_a["same top as cold"],
+                        "kl to A": to_a["kl to cold"],
+                    }
+                )
+                for variant in variants:
+                    runner.forget()
+                    if variant == "at the stretch end":
+                        earlier = ids[:end] + tokenizer.encode(
+                            " Name one thing in it.<|im_end|>\n<|im_start|>assistant\n<think>\n"
+                        )
+                        feed_prompt(earlier, mark=end)
+                        resume_at = end
+                    elif variant == "inside an image":
+                        resume_at = first + count // 2
+                        feed_prompt(ids, mark=resume_at)
+                        runner.checkpoints.items = [c for c in runner.checkpoints.items if c.pos == resume_at]
+                    elif variant == "text before the images":  # the same checkpoint and calls, nothing rotated
+                        feed_prompt(ids[:user] + tokenizer.encode(f"{user_tag}Hello.{closing}"), mark=user)
+                        resume_at = user
+                    elif variant == "edit before the images":
+                        extra = tokenizer.encode("<|im_start|>user\nAn earlier message, edited away since.<|im_end|>\n")
+                        at_load.clear()
+                        feed_prompt(
+                            ids[:user] + extra + ids[user:],
+                            mark=user,
+                            at_mark=lambda d=at_load, k=user: d.update({"before": state(k)}),
+                        )
+                        resume_at = user
+                    else:
+                        twin = mirrored(known[ident])
+                        twin_id = runner.registry.add(twin)
+                        known[twin_id] = twin
+                        feed_prompt([twin_id if t == ident else t for t in ids], mark=user)
+                        resume_at = user
+                    got = feed_prompt(
+                        ids,
+                        after_begin=None
+                        if variant != "edit before the images"
+                        else lambda d=at_load, k=user: d.update({"after": state(k)}),
+                    )
+                    if variant in ("text before the images", "edit before the images"):
+                        after_prompt[variant] = state(n)
+                    agree, diffs = follow(p, got["logits"])
+                    start = got["start"]
+                    joined = [place for place in got["held"] if place not in got["listed"]]
+                    again = [first_ for _, first_ in joined if first_ < start]  # an image the state already held
+                    row = {
+                        "prompt": name,
+                        "tokens": n,
+                        "resumed at": start,
+                        "expected at": resume_at,
+                        "where": where(start, found, n),
+                        "run": n - got["reused"],
+                        "keys realigned (ranges)": got["realigned"],
+                        "images listed by the load": len(got["listed"]),
+                        "images joined after": len(joined),
+                        "images joined again": len(again),
+                        "same_top": agree,
+                        "mean_lp_diff": float(np.mean(diffs)),
+                        "max_lp_diff": float(np.max(diffs)),
+                        **against(got["logits"], cold_logits),
+                    }
+                    ok = start == resume_at and not again and len(got["held"]) == len(found)
+                    if variant == "edit before the images":
+                        ok = ok and got["realigned"] >= 1
+                    if variant == "another image":
+                        ok = ok and start <= first
+                    if variant == "text before the images":
+                        unrotated = got["logits"]
+                        ok = ok and got["realigned"] == 0
+                    if variant == "edit before the images":  # the keys at the load; the state against the control
+                        row["keys at the load"] = round_trip(at_load["before"], at_load["after"])
+                        row["state against the control"] = same_calls(
+                            after_prompt["text before the images"], after_prompt[variant], user
+                        )
+                        ok = (
+                            ok
+                            and row["keys at the load"]["within V0's lines"]
+                            and row["state against the control"]["as predicted"]
+                        )
+                    if variant in ("edit before the images", "another image"):  # the rotation's own effect
+                        alike = against(got["logits"], unrotated)
+                        row["same top as unrotated"] = alike["same top as cold"]
+                        row["kl to unrotated"] = alike["kl to cold"]
+                    to_a = against(got["logits"], true_logits)  # the frame shift's: against llama.cpp's positions
+                    row["same top as A"] = to_a["same top as cold"]
+                    row["kl to A"] = to_a["kl to cold"]
+                    row["as expected"] = bool(ok)
+                    table[variant].append(row)
+                    print(variant, json.dumps(row))
+            summary: dict[str, Any] = {}
+            for variant, rows_ in table.items():
+                total = sum(r["same_top"] for r in rows_)
+                positions = 16 * len(rows_)
+                mean = float(np.mean([r["mean_lp_diff"] for r in rows_]))
+                within = total / positions >= text_top - 0.05 and mean <= 2 * text_mean
+                line: dict[str, Any] = {"same_top": f"{total}/{positions}", "mean_lp_diff": mean, "gate": within}
+                if variant != "cold":
+                    line["as expected"] = all(r["as expected"] for r in rows_)
+                    line["same top as cold"] = sum(r["same top as cold"] for r in rows_)
+                    line["largest kl to cold"] = max(r["kl to cold"] for r in rows_)
+                line["same top as A"] = sum(r["same top as A"] for r in rows_)
+                line["largest kl to A"] = max(r["kl to A"] for r in rows_)
+                if variant != "cold":
+                    if "kl to unrotated" in rows_[0]:
+                        line["same top as unrotated"] = sum(r["same top as unrotated"] for r in rows_)
+                        line["largest kl to unrotated"] = max(r["kl to unrotated"] for r in rows_)
+                    line["passed"] = bool(within and line["as expected"])
+                summary[variant] = line
+                print(variant, json.dumps(line))
+
+            # ---- B: conversations built here
+            head = tokenizer.encode(rendered[: rendered.index(user_tag) + len(user_tag)])
+            docs = ordinary((REPO / "HANDOFF.md").read_text())
+
+            def image_ids(file: str) -> list[int]:
+                pic = v_image.prepare((GOLDEN / "images" / file).read_bytes())
+                ident = runner.registry.add(pic)
+                known[ident] = pic
+                marks = tokenizer.special_tokens
+                return [marks[v_request.VISION_START], *([ident] * pic.tokens), marks[v_request.VISION_END]]
+
+            question = tokenizer.encode("\nWhat does the picture show, and how does it bear on the text?" + closing)
+            built: dict[str, Any] = {}
+
+            # a side request, then the conversation again
+            conv = head + docs[:1000] + image_ids("shapes_512x512.png") + question
+            image_first = len(head) + 1000 + 1
+            runner.forget()
+            gen = greedy(feed_prompt(conv)["logits"], 8)
+            side = head + tokenizer.encode("What is two plus two?" + closing)
+            greedy(feed_prompt(side)["logits"], 4)
+            more = tokenizer.encode(
+                f"</think>\n\nA reply.<|im_end|>\n{user_tag}What colour is the largest shape?{closing}"
+            )
+            again_ids = conv + gen + more
+            got = feed_prompt(again_ids)
+            runner.forget()
+            cold = feed_prompt(again_ids)
+            jump = {
+                "tokens": len(again_ids),
+                "image at": image_first,
+                "begin at": got["start"],
+                "loads": got["loads"],
+                "run": len(again_ids) - got["reused"],
+                "keys realigned (ranges)": got["realigned"],
+                **against(got["logits"], cold["logits"]),
+            }
+            jump["passed"] = bool(
+                any(pos > image_first for pos in got["loads"])
+                and got["realigned"] >= 1
+                and jump["same top as cold"]
+                and jump["kl to cold"] <= kl_line
+            )
+            built["side request, then the conversation again"] = jump
+            print("jump", json.dumps(jump))
+
+            # another conversation takes the session over
+            stranger = (
+                tokenizer.encode(f"<|im_start|>system\nAnswer briefly.<|im_end|>\n{user_tag}")
+                + image_ids("shapes_256x256.png")
+                + question
+            )
+            runner.forget()
+            feed_prompt(conv)
+            got = feed_prompt(stranger)
+            runner.forget()
+            cold = feed_prompt(stranger)
+            over = {"begin at": got["start"], "realigned": got["realigned"], **against(got["logits"], cold["logits"])}
+            over["passed"] = bool(over["identical to cold"] and got["start"] == 0 and len(got["held"]) == 1)
+            built["another conversation takes the session over"] = over
+            print("taken over", json.dumps(over))
+
+            # the keys before an edit: rotated back at the load
+            body = docs[1000:1700]
+            conv_a = head + body + image_ids("shapes_512x512.png") + question
+            k1 = len(head) + 400
+            conv_b = conv_a[: k1 + 50] + ordinary(" (edited)") + conv_a[k1 + 50 :]
+
+            runner.forget()
+            cold_b = feed_prompt(conv_b)["logits"]
+            edits: dict[str, Any] = {}
+            for control in ("", "skipped", "doubled"):
+                before_image: dict[str, Any] = {}
+                after_load: dict[str, Any] = {}
+                runner.forget()
+                feed_prompt(conv_a, mark=k1, at_mark=lambda d=before_image, k=k1: d.update(state(k)))
+                if control == "skipped":
+                    runner._rotate = lambda lo, hi, d: None
+                elif control == "doubled":
+                    runner._rotate = lambda lo, hi, d: vision.rotate(lo, hi, 2 * d)
+                try:
+                    got = feed_prompt(conv_b, after_begin=lambda d=after_load, k=k1: d.update(state(k)))
+                finally:
+                    if control:
+                        del runner._rotate
+                rt = round_trip(before_image, after_load)
+                line = {"begin at": got["start"], "keys realigned (ranges)": got["realigned"], **rt}
+                line.update(against(got["logits"], cold_b))
+                line["passed"] = bool(rt["within V0's lines"] and got["start"] == k1 and got["realigned"] == 1)
+                edits[control or "B"] = line
+                expect = "PASS" if not control else "FAIL"
+                print(f"edit {control or 'B'}: {json.dumps(line)} -> {'PASS' if line['passed'] else 'FAIL'} ({expect})")
+            built["keys before an edit"] = edits
+
+            # 8 rounds of edits there and back
+            before_image = {}
+            runner.forget()
+            feed_prompt(conv_a, mark=k1, at_mark=lambda d=before_image, k=k1: d.update(state(k)))
+            rounds = []
+            for r in range(1, 9):
+                after_load = {}
+                got = feed_prompt(
+                    conv_b if r % 2 else conv_a, after_begin=lambda d=after_load, k=k1: d.update(state(k))
+                )
+                rt = round_trip(before_image, after_load)
+                rounds.append({"round": r, "begin at": got["start"], "realigned": got["realigned"], **rt})
+            runner.forget()
+            cold_a = feed_prompt(conv_a)["logits"]
+            last = {"rounds": rounds, **against(got["logits"], cold_a)}
+            print("rounds", json.dumps(last))
+            built["8 rounds"] = last
+            runner.forget()
+
+            passed = (
+                all(summary[v]["passed"] for v in variants)
+                and jump["passed"]
+                and over["passed"]
+                and edits["B"]["passed"]
+                and not edits["skipped"]["passed"]
+                and not edits["doubled"]["passed"]
+                and all(r["begin at"] == k1 and r["realigned"] == 1 for r in rounds)
+            )
+            results["resume"] = {"reference prompts": summary, "rows": table, "built": built, "passed": bool(passed)}
+            print("resume:", "PASS" if passed else "FAIL")
         elif check == "beside":
             if not sessions:
                 raise SystemExit("beside: with --sessions")
