@@ -92,21 +92,20 @@ def test_mmproj_with_sessions_refusals(tmp_path: Any, monkeypatch: pytest.Monkey
 
 def test_the_dispatch_sends_mmproj_with_sessions_to_vision_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
     """With `--mmproj` and `--sessions`, `--batch` or `--batch-verify`, both models go to
-    `ugollm.vision_sessions.serve`; with `--mmproj` alone, as in V3 and V4; without it, to the production servers."""
+    `ugollm.vision_sessions.serve`'s main as `ugollm.vision_reuse.serve` copies it (step V6); with `--mmproj` alone,
+    as in V3 and V4; without it, to the production servers."""
     from ugollm import qwen4
     from ugollm.server import serve
     from ugollm.sessions import flash_verify_serve, qwen4_verify_serve
-    from ugollm.vision import serve as vision_serve
-    from ugollm.vision_flash import serve as flash_vision_serve
-    from ugollm.vision_sessions import serve as vs_serve
+    from ugollm.vision_reuse import serve as vr_serve
     from ugollm.weights import resolve
 
     parser = _parser()
     seen: list[str] = []
     monkeypatch.setattr(resolve, "find_model", lambda name: Path(name))
-    monkeypatch.setattr(vs_serve, "main", lambda args, path: seen.append("sessions vision") or 0)
-    monkeypatch.setattr(vision_serve, "main", lambda args, path: seen.append("qwen4 vision") or 0)
-    monkeypatch.setattr(flash_vision_serve, "main", lambda args, path: seen.append("flash vision") or 0)
+    monkeypatch.setattr(vr_serve, "_sessions", lambda args, path: seen.append("sessions vision") or 0)
+    monkeypatch.setattr(vr_serve, "_one_qwen4", lambda args, path: seen.append("qwen4 vision") or 0)
+    monkeypatch.setattr(vr_serve, "_one_flash", lambda args, path: seen.append("flash vision") or 0)
     monkeypatch.setattr(qwen4_verify_serve, "main", lambda args, path: seen.append("qwen4 verify") or 0)
     monkeypatch.setattr(flash_verify_serve, "main", lambda args, path: seen.append("flash verify") or 0)
 

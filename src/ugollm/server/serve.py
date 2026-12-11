@@ -109,18 +109,10 @@ def main(args: argparse.Namespace) -> int:
         raise SystemExit(f"--sessions: at least 1, not {sessions}")
     if getattr(args, "batch", False) and getattr(args, "batch_verify", False):
         raise SystemExit("--batch and --batch-verify: one or the other")
-    if getattr(args, "mmproj", None):  # images through an mmproj file (docs/08-vision.md): with sessions in
-        if sessions > 1 or getattr(args, "batch", False) or getattr(args, "batch_verify", False):
-            from ugollm.vision_sessions import serve as sessions_vision_serve  # (both models, --batch-verify)
+    if getattr(args, "mmproj", None):  # images through an mmproj file (docs/08-vision.md), every mode and both
+        from ugollm.vision_reuse import serve as vision_serve  # models in ugollm.vision_reuse.serve (step V6)
 
-            return sessions_vision_serve.main(args, path)
-        if qwen4.handles(path):  # ugollm.vision_sessions.serve; else Qwen4-35B-A3B's in ugollm.vision.serve, every
-            from ugollm.vision import serve as vision_serve  # other model's in ugollm.vision_flash.serve (Flash-Next)
-
-            return vision_serve.main(args, path)
-        from ugollm.vision_flash import serve as flash_vision_serve
-
-        return flash_vision_serve.main(args, path)
+        return vision_serve.main(args, path)
     if qwen4.handles(path):  # Qwen4-35B-A3B runs on code of its own (ugollm.qwen4); every other model on this
         if getattr(args, "batch_verify", False):  # batched cycles (ugollm.sessions.qwen4_verify_serve)
             from ugollm.sessions import qwen4_verify_serve

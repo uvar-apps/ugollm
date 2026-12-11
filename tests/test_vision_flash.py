@@ -82,20 +82,20 @@ def test_flash_mmproj_refusals(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_the_dispatch_sends_flash_next_to_vision_flash(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With `--mmproj`, Qwen4-35B-A3B goes to `ugollm.vision.serve` and any other model to
-    `ugollm.vision_flash.serve`; without it, a Flash-Next server takes the path it took before."""
+    """With `--mmproj`, Qwen4-35B-A3B goes to `ugollm.vision.serve`'s main and any other model to
+    `ugollm.vision_flash.serve`'s, as `ugollm.vision_reuse.serve` copies them (step V6); without it, a Flash-Next
+    server takes the path it took before."""
     from ugollm import qwen4
     from ugollm.server import serve
     from ugollm.sessions import flash_serve
-    from ugollm.vision import serve as vision_serve
-    from ugollm.vision_flash import serve as flash_vision_serve
+    from ugollm.vision_reuse import serve as vision_serve
     from ugollm.weights import resolve
 
     parser = _parser()
     seen: list[str] = []
     monkeypatch.setattr(resolve, "find_model", lambda name: Path(name))
-    monkeypatch.setattr(vision_serve, "main", lambda args, path: seen.append("qwen4 vision") or 0)
-    monkeypatch.setattr(flash_vision_serve, "main", lambda args, path: seen.append("flash vision") or 0)
+    monkeypatch.setattr(vision_serve, "_one_qwen4", lambda args, path: seen.append("qwen4 vision") or 0)
+    monkeypatch.setattr(vision_serve, "_one_flash", lambda args, path: seen.append("flash vision") or 0)
     monkeypatch.setattr(flash_serve, "main", lambda args, path: seen.append("flash sessions") or 0)
     monkeypatch.setattr(qwen4, "handles", lambda path: False)
     assert serve.main(parser.parse_args(["serve", "model.gguf", "--mmproj", "m.gguf"])) == 0
