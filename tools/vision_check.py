@@ -20,11 +20,11 @@ DIR/vision on the first run and loaded by the next. The checks, in the order giv
             image's first slot) every slot's rotated dimensions within 1e-3 and every block key within 1e-6, each
             plus the angle error the float32 table's rounding gives it, computed by replaying B's writes and
             rotations on the table's rows; and that angle under the table's own difference from llama.cpp's
-            float32 angles at the same positions. Deeper, each family's rotated/never-rotated ratio within 1.2x
-            that of A against A in other calls, or of V0's where A in other calls is bit for bit A. Controls that
-            must fail it: image rows left as `<|image_pad|>`'s embedding, the past not rotated, rows and columns
-            swapped, image tokens at their slots' plain rows. `--state-prompt long`: over 16,384 slots of
-            documents, an image, text, a second image (section 18.3).
+            float32 angles at the frame's positions, where B's keys are. Deeper, each family's
+            rotated/never-rotated ratio within 1.2x that of A against A in other calls, or of V0's where A in other
+            calls is bit for bit A. Controls that must fail it: image rows left as `<|image_pad|>`'s embedding,
+            the past not rotated, rows and columns swapped, image tokens at their slots' plain rows.
+            `--state-prompt long`: over 16,384 slots of documents, an image, text, a second image (section 18.3).
   bitwise   a text-only call through the image program against the session's own program (a symbolic call of
             the same length): logits and caches compared bit for bit (section 14).
   reuse     after an image request: a text request that shares its first tokens equals a cold run bit for bit
@@ -535,7 +535,8 @@ def main() -> int:
                 # the gate (section 15.1, its rotated lines restated on 2026-12-11, section 18.3): in the first
                 # block the never-rotated dimensions equal; in each segment every slot's rotated dimensions within
                 # 1e-3 plus the angle the float32 table's rounding gives them, every block key within 1e-6 plus
-                # its own; and that angle under the table's own difference from llama.cpp's float32 angles. The
+                # its own; and that angle under the table's own difference from llama.cpp's float32 angles at the
+                # frame's positions (where B's keys are; decided 2026-12-11). The
                 # controls are held to B's angles. Deeper: each family's ratio at most 1.2x that of A in other
                 # calls, or of V0's (15.1) where this prompt's A in other calls is bit for bit A
                 ang = angle_report
@@ -547,7 +548,8 @@ def main() -> int:
                     for part in segments
                 )
                 predicted = max(ang[f"{kind} angle, {part}"] for kind in ("keys'", "block keys'") for part in segments)
-                under_reference = predicted <= ang["table against llama.cpp's float32 angles"]
+                reference = ang["at the frame's positions: table against llama.cpp's float32 angles"]
+                under_reference = predicted <= reference
                 first_ok = got["first keys other max|d|"] == 0 and within and under_reference
                 v0 = {"keys": 1.27, "block keys": 1.47, "mtp keys": 1.09}
                 baseline = base["ratios"] if any(base["ratios"].values()) else v0
