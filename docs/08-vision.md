@@ -320,23 +320,38 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 
 ### 9.3 The encoder in tinygrad
 
-- **Weights:** loaded from the GGUF with tinygrad's reader, which takes BF16 (type 30) and the 4-D patch kernels.
-  - The two patch kernels are summed once at load, for still images.
-  - Weights are converted to float16 when every value converts exactly (V1 counts those that don't). BF16's range
-    is wider than float16's.
+As built in V1 (`ugollm.vision`, section 16 for the measurements):
+
+- **Weights:** read by `ugollm.vision.mmproj`, its own reader of the GGUF header (the shared `weights/gguf.py` does
+  not give the data's start and stays untouched). It takes BF16 (type 30) and the 4-D patch kernels.
+  - The two patch kernels are summed once at load, for still images. They stay float32.
+  - The other weights are converted to float16. A few tiny values are not exact (0.04%) and none overflows.
 - **Arithmetic:** float16 inputs to the matrix products with float32 accumulation. Residual stream, LayerNorm,
-  softmax and GELU in float32.
-- **Shapes:** one program set over a symbolic patch count, padded to a multiple of 64, with masks, not one program
-  per image size.
+  rotary, softmax and GELU in float32. The attention weights are rounded to float16 for their product with V.
+- **Shapes:** static shapes at symbolic offsets, not a symbolic patch count.
+  - With `JITBEAM=2`, a half-precision product of 4,096 rows ran at 24 TFLOP/s with a static row count and at 3 with
+    a symbolic one. A symbolic size also makes tinygrad hold a program's intermediates at the variable's largest
+    value.
+  - An image's patches are padded to a multiple of 512 and covered by blocks of 4,096 and 512 patches, largest
+    first. Padded keys are masked out and padded rows dropped.
+  - One program per block size and kind: the embedding; LayerNorm, QKV and rotary; the output projection and the
+    FFN; the post LayerNorm and the merger. A layer's weights are the programs' arguments, so the same programs run
+    all 27 layers.
 - **Attention:** full and non-causal, with head 72, 16 heads and no grouping.
   - The largest image, 16,384 tokens, has 65,536 patches. Its score matrix would hold 16 × 65,536² values per
-    layer (275 GB in float32), and even 4,096 tokens' 16,384 patches would need 17 GB. So it is never
-    materialised whole.
-  - The first version loops over query tiles sized by the work (a tile's scores within a fixed fraction of free
-    memory).
-  - A flash-style kernel follows in V7 if V1's numbers call for it.
-- **Memory** is sized by the image, not by a preset. An image whose scratch does not fit gets an error that says
-  so (rule 8: no artificial limit).
+    layer (275 GB in float32). So it is never materialised whole.
+  - Query tiles of 512 run over key blocks of 512 with an online softmax: the running maximum, sum and weighted
+    values in float32. One step's scores take 16 MiB.
+  - 512-key steps ran 2.3× faster than 4,096-key steps and 1.5× faster than 1,024. tinygrad writes the scores out
+    between its kernels, and 16 MiB of them stay in the GPU's cache.
+  - It reaches about 5 TFLOP/s. That calls for V7's flash-style kernel (section 16.4).
+- **Memory** is sized by the image (rule 8: no artificial limit).
+  - The state between programs is held in regions (`ugollm.sessions.regions`, imported unchanged): the inputs, the
+    residual, Q, K, V, attention's output and the output. That is address space reserved for the largest image,
+    1.44 GiB.
+  - Memory is backed for the image's patches before the first program and freed after the encode.
+  - An image whose state does not fit gets an error that says so.
+  - The weights, the rotary tables and the programs' own buffers stay allocated.
 
 ### 9.4 Image rows into the language model
 
@@ -470,30 +485,53 @@ MTP. At 100,000 cached tokens that is about 0.6 GB read and written (inferred: a
   - the embedding prefill program;
   - the table-copy and rotation programs.
 - **Build minutes and disk** are measured in V3–V4 and written here. For comparison, a whole Qwen4 set takes 13 to
-  21 minutes, and `programs-qwen4` with both quants and `verify/` holds 149 MB.
-- **First starts with `--mmproj`** add the encoder's weights (0.9 GB) and its scratch to memory. They run under the
+  21 minutes, and `programs-qwen4` with both quants and `verify/` holds 149 MB. The encoder's programs alone took
+  4.2 to 4.9 minutes with an empty kernel cache (section 10).
+- **The vision set's key** must cover `ugollm/vision`: the program store's key hashes `ugollm/tg` only, and Qwen4's
+  adds `ugollm/qwen4`.
+- **First starts with `--mmproj`** add the encoder's weights (0.9 GB) and its scratch to memory (1.2 GiB with its
+  programs' buffers, plus 0.11 to 1.47 GiB of state while an image encodes: section 10). They run under the
   guard with `FLOOR_GIB` (rule 2), Flash-Next `UD-Q4_K_XL` at 4 sessions first, since its margin is the smallest.
 
-## 10. Estimates (inferred, to be measured in V1)
+## 10. Encode times and memory (measured in V1, 2026-12-11)
 
-Per patch, the encoder's matrix products are about 840 MFLOP:
-- 27 layers of 30.4 MFLOP (QKV, output, up, down);
-- the patch embedding;
-- a quarter of the merger.
+Measured with `tools/vision_encoder_check.py --beam --phases` on both families, through the guard (section 16).
+Programs built with `JITBEAM=2` as the servers build. The encode is the median of 3 replays after the build (1 at
+16,384 tokens), waited for by polling. Attention is its share of the same encode, timed apart. State is the memory
+backed for the image (9.3).
 
-Attention adds 124,416·N² FLOP for N patches.
+| Image | Tokens | Patches (padded) | Encode, Qwen4 | Encode, Flash-Next | Attention | State |
+|---|---:|---:|---:|---:|---:|---:|
+| 256×256 | 64 | 256 (512) | 0.046 s | 0.046 s | 0.010 s | 0.11 GiB |
+| 512×512 | 256 | 1,024 | 0.101 s | 0.101 s | 0.031 s | 0.11 GiB |
+| 1184×608 | 703 | 2,812 (3,072) | 0.427 s | 0.431 s | 0.24 s | 0.12 GiB |
+| 1024×1024 | 1,024 | 4,096 | 0.622 s | 0.626 s | 0.42 s | 0.13 GiB |
+| 2048×2048 | 4,096 | 16,384 | 7.65 s | 7.66 s | 6.8 s | 0.36 GiB |
+| 4096×4096 | 16,384 | 65,536 | 109.1 s | 108.8 s | 105.6 s | 1.44 to 1.47 GiB |
 
-| Image | Tokens | Patches N | Products | Attention | Total |
-|---|---:|---:|---:|---:|---:|
-| 512×512 | 256 | 1,024 | 0.86 TFLOP | 0.13 TFLOP | ~1.0 TFLOP |
-| 1024×1024 | 1,024 | 4,096 | 3.4 TFLOP | 2.1 TFLOP | ~5.5 TFLOP |
-| 2048×2048 | 4,096 | 16,384 | 13.8 TFLOP | 33 TFLOP | ~47 TFLOP |
-| 4096×4096 | 16,384 | 65,536 | 55 TFLOP | 534 TFLOP | ~590 TFLOP |
-
-- **Encode time:** at an assumed 20 TFLOP/s sustained, a 1024×1024 image would encode in about 0.3 s and a
-  2048×2048 one in about 2.4 s. The largest image is dominated by attention: about 30 s. The sustained rate is an
-  assumption, not a measurement; V1 measures it.
-- **The language model's prefill of the image tokens comes on top.** It runs at today's rates. The README's agent
+- **The matrix products ran at about 20 TFLOP/s,** as estimated.
+  - Per patch they are about 840 MFLOP: 27 layers of 30.4 MFLOP (QKV, output, up, down), the patch embedding and a
+    quarter of the merger.
+  - At 1,024 tokens, 3.4 TFLOP took 0.16 s. At 16,384 tokens, 55 TFLOP took 2.7 s.
+- **Attention ran at about 5 TFLOP/s,** a quarter of the estimate's rate.
+  - It adds 124,416·N² FLOP for N patches: 2.1 TFLOP took 0.42 s and 534 TFLOP took 105.6 s.
+  - It is 67% of the encode at 1,024 tokens, 89% at 4,096 and 97% at 16,384.
+  - The estimate was 0.3 s for 1,024 tokens, 2.4 s for 4,096 and 30 s for 16,384. The measured times are 0.62 s,
+    7.65 s and 109 s.
+  - V7's fused kernel is the remedy (16.4).
+- **Memory beside the state:**
+  - weights and fixed buffers: 0.91 GiB at load, by tinygrad's count;
+  - the programs' own buffers bring that to 0.95 GiB with the 512-patch programs and 1.2 GiB with the 4,096-patch
+    ones as well, whatever the image.
+  - System-wide, GPU-only runs went down 3.7 GiB (16,384 patches) to 6.3 GiB (the largest image) from their start.
+    That includes tinygrad's compile workers and the host's copies of the image's tables.
+- **Build:** with an empty kernel cache (a scratch `CACHEDB`), the programs took about 4.9 minutes for Qwen4 and
+  4.2 for Flash-Next. That is the first two encodes of a 703-token and a 1,024-token image, less their steady time.
+  - Those builds' programs then ran 12 to 32% slower than the table's (one run each). BEAM's choices vary from
+    search to search.
+  - The vision set is not saved between starts yet; it is built at each start until V3 (9.8).
+- **The language model's prefill of the image tokens comes on top** (inferred, V3 and V4 measure it). It runs at
+  today's rates. The README's agent
   replay (2026-12-10, each step's new part of 1.3k to 4.8k tokens) gives Qwen4 `UD-Q4_K_XL` 2,135 tok/s,
   `UD-Q8_K_XL` 1,900 and Flash-Next `UD-Q4_K_XL` 1,122. So 1,024 image tokens take about 0.5 s on Qwen4 and 0.9 s
   on Flash-Next. The largest image, 16,384 tokens, would take about 8 s on Qwen4 `UD-Q4_K_XL` and 15 s on
@@ -504,7 +542,7 @@ Attention adds 124,416·N² FLOP for N patches.
 | Step | Work | Done when |
 |---|---|---|
 | V0. Reference and probes | No serving code. (1) **Reference capture:** llama-server (CPU) with `--mmproj`, `--image-min-tokens 64` and `--image-max-tokens 16384` on each of the three files. Top-8 log-probabilities and a 16-token greedy continuation, for 7 image prompts: synthetic aligned PNGs at 64, 256, 1,024 and 4,096 tokens (the last spans three prefill calls; section 7 says how its size is chosen on Flash-Next), one 4:3 image, one aligned crop of a real screenshot, and one prompt with two images. Each reference's image token count is asserted against the expected grid. CPU time per image recorded. Stored as golden records under `tests/golden/vision/`. (2) **Encoder stages:** build `llama-mtmd-debug` in a separate build directory of `.ref` (the reference `llama-server` build is not reconfigured) and dump one image's stages. (3) **The frame-shift probe** of 9.5 (runs A and B, and 1, 8 and 64 rounds), on Qwen4 `UD-Q4_K_XL` and Flash-Next `UD-Q4_K_XL`, alone and with `--sessions 2 --batch-verify` and a second session decoding between B's shifted calls. (4) Confirm on Flash-Next that its table is a buffer the loaded programs read, as on Qwen4. (5) Read the original model's preprocessor configuration to confirm the bounds of decision 3 (64 to 16,384); a difference goes to the maintainer. | References stored for the three files. The probe's B equals A within a gate set from A's run-to-run spread, on both models, alone and in sessions, and the second session's request lines are unchanged. The rounding after 64 rounds is stated. Or the probe shows what else holds positions, and section 9.5 is revised before V1. |
-| V1. Encoder | `ugollm.vision`: GGUF loading, the encoder over a symbolic patch count, attention in query tiles, its program set. `tools/vision_reference.py` (numpy float64). Encode times at 256, 1,024, 4,096 and 16,384 tokens. | Every stage within a gate set from its measured error against float64. The reference itself agrees with llama.cpp's stage dumps. Times and memory per size in section 10, replacing the estimates. |
+| V1. Encoder (done, section 16) | `ugollm.vision`: GGUF loading, the encoder in static blocks at symbolic offsets (9.3), attention in query tiles, its programs (saved from V3). `tools/vision_reference.py` (numpy float64). Encode times at 256, 1,024, 4,096 and 16,384 tokens. | Every stage within a gate set from its measured error against float64. The reference itself agrees with llama.cpp's stage dumps. Times and memory per size in section 10, replacing the estimates. |
 | V2. Preprocessing and requests | Decoding, sizing, resize, patches, host tables. Image parts in messages, expansion of `<|image_pad|>`, identity ids, and the list of every place prompt ids reach (9.6). In a commit of its own, the 400 for media parts without `--mmproj` (decision 7, section 8). CPU tests. | Pixel-for-pixel agreement with llama.cpp's resize on unaligned images (or the gap measured and stated). No place indexes the vocabulary with a prompt id, or each one that does is handled. CPU suite green. Without `--mmproj`, an image, video or audio part gets a 400 and text requests are unchanged: the replay on the three files is IDENTICAL to main's. |
 | V3. Qwen4, one session | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do), the image that spans three prefill calls included. Proof of section 8 on the three files. Build time and disk of the vision set stated. |
 | V4. Flash-Next, one session | The same for Flash-Next `UD-Q4_K_XL`, copied, not shared, where it differs. | As V3, on Flash-Next, with its largest multi-call reference (section 7). |
@@ -573,8 +611,11 @@ Attention adds 124,416·N² FLOP for N patches.
   a large image may not fit beside it. Scratch is sized by the image, and an image that does not fit is refused
   with a message. That is measured in V5, not set as a limit.
 - **Encoder precision.** float16 weights and inputs with float32 accumulation should beat BF16 (section 5). If a
-  layer's activations exceed float16's range, those products stay in float32. V1 measures this.
-- **The CPU reference is slow on large images.** V0 records how slow, and the references stay at sizes it can do.
+  layer's activations exceed float16's range, those products stay in float32. V1 measured it (16.2): no product's
+  input comes near float16's range, and the output is 3 to 10 times closer to float64 than llama.cpp's BF16 CPU
+  encoder.
+- **The CPU reference is slow on large images.** V1 measured it: 240 s at 4,096 tokens and 1,909 s at 16,384, so
+  every size has a whole reference.
 
 ## 15. V0 results (2026-12-11)
 
@@ -782,3 +823,138 @@ Both original models' `preprocessor_config.json`, read on Hugging Face on 2026-1
 - `image_mean` and `image_std` 0.5.
 
 At 32×32 pixels a token, that is 64 to 16,384 tokens: decision 3, confirmed.
+
+## 16. V1 results (2026-12-11)
+
+V1 passed on both encoders (Qwen4's, which `UD-Q4_K_XL` and `UD-Q8_K_XL` share, and Flash-Next's):
+- **The reference reproduces llama.cpp's dumps** with llama.cpp's own roundings (16.1).
+- **The tinygrad encoder is within its gates** against float64 at every size from 64 to 16,384 tokens (16,384 on
+  Qwen4), stage by stage (16.2).
+- **Times and memory per size** are in section 10. The products run at about 20 TFLOP/s, as estimated, but
+  attention runs at about 5. So the largest image takes 109 s, not 30, and V7's kernel is called for (16.4).
+- **Nothing under `ugollm/tg`, `ugollm/qwen4`, `sessions/` or `server/` changed.** The encoder imports
+  `ugollm.sessions.regions` and `ugollm.tg` as they are, and no server imports `ugollm.vision` yet.
+
+### 16.1 The reference against llama.cpp's dumps
+
+`tools/vision_reference.py dumps FAMILY` feeds the dumped rainbow image (256×256, raw in [0, 1]) to the float64
+reference and compares every named stage with the dump's printed entries. The measure is the largest difference
+less the print precision (5e-5), over the stage's RMS. With `mimic` (llama.cpp's own CPU roundings, section 7),
+the reference reproduces the dumps:
+
+| Part | Qwen4, mimic | Qwen4, float64 | Flash-Next, mimic | Flash-Next, float64 |
+|---|---:|---:|---:|---:|
+| input (patch embedding, position table) | 0 | 1.5e-4 | 0 | 1.6e-4 |
+| layer 0, all stages | 4.5e-4 | 1.7e-2 | 9.5e-4 | 1.8e-2 |
+| layers 1 to 26, all stages | 3.7e-2 | 4.9e-2 | 3.6e-2 | 6.6e-2 |
+| each layer's output | 2.5e-4 to 7.8e-3 | 1.2e-3 to 1.6e-2 | 2.9e-4 to 7.8e-3 | 1.1e-3 to 1.6e-2 |
+| post LayerNorm | 1.9e-2 | 3.2e-2 | 8.2e-3 | 1.2e-2 |
+| merger (the output) | 1.1e-2 | 4.2e-2 | 8.5e-3 | 1.9e-2 |
+
+- **The input stages are exact** to the print. Layer 0's first stages differ by the print precision alone (Qwen4's
+  rotated Q differs by 5.0e-5 at most).
+- **The rest grows with depth** as rounding does. The largest values in "layers 1 to 26" are tiny GELU inputs,
+  where the print precision weighs most.
+- **Each control is caught at every part after the input:** 1.5 to 18 within the layers and 1.1 to 6.7 at the
+  merger, against 0.01 to 0.04 for the reference. The controls are `swap_xy`, `row_major`, `no_patch_bias`,
+  `one_kernel` and `pos_transposed` (the module's docstring says what each changes).
+- **Not covered by the dump:** a non-square grid. The merge order and the position table's orientation are checked
+  on non-square grids by `tests/test_vision.py` (transcriptions of ggml's permutes, a table whose values are their
+  own coordinates). llama.cpp's own outputs on non-square images (`bars_4x3`, `site_crop`) gate V3.
+- **GELU** is the tanh form, as in llama.cpp. Whether the original model uses the exact (erf) form was not checked.
+- **llama.cpp's own error against float64,** in the relative RMS measure of 16.2 (`vision_reference.py mimic`,
+  on `shapes_256x256` and `site_1184x608`):
+  - the output tokens: 1.0e-2 to 1.5e-2 on both families;
+  - the last layer's residual: 0.9e-2 to 1.3e-2;
+  - layer 0: 0.8e-3 to 1.0e-3.
+
+  This is the BF16 rounding of every product's input, the one difference from float64 that matters.
+
+### 16.2 The tinygrad encoder against float64
+
+`tools/vision_encoder_check.py FAMILY --beam` runs `ugollm.vision.encoder` on the GPU (`DEV=KFD+AMD`, through the
+guard) and compares it with the float64 reference on each image. There are three passes:
+- **End to end:** the encoder alone. The residual after the embedding and after each layer (above 4,096 patches,
+  layers 0, 1, 6, 7, 13, 14, 20, 21, 25 and 26), then the output tokens.
+- **Fed:** each kept layer, and the head (post LayerNorm and merger together), run from the reference's own input,
+  so each shows its own rounding only.
+- **Timed:** whole encodes (section 10).
+
+The measure is the relative RMS error over the whole stage. The tool also prints it after a per-row normalisation
+and the largest difference over the stage's RMS. Images: the V0 test images, `rainbow-256`, and
+`landscape_1024x1024` tiled to 4096×4096 for the largest size. The worst over every image of each family:
+
+| Comparison | Qwen4 | Flash-Next | Gate |
+|---|---:|---:|---:|
+| end to end: embedding | 4.3e-7 | 4.4e-7 | 2e-6 |
+| end to end: any layer's residual | 4.2e-3 | 3.0e-3 | 1.5e-2 |
+| end to end: output tokens | 3.7e-3 | 3.7e-3 | 1.5e-2 |
+| fed: one layer | 3.2e-4 | 2.4e-4 | 1e-3 |
+| fed: the head | 1.9e-4 | 1.4e-4 | 1e-3 |
+
+- **Images:** 64 tokens (`rainbow-256`, `shapes_256x256`), 256 (`shapes_512x512`), 703 (`site_1184x608`, padded
+  from 2,812 to 3,072 patches), 768 (`bars_1024x768`, 4:3), 1,024 (`landscape_1024x1024`), 4,096
+  (`board_2048x2048`) and, on Qwen4, 16,384.
+  - On Flash-Next the largest size was timed (output finite) but not compared. Its reference takes 32 minutes, and
+    the code is the same as Qwen4's but for the merger's width.
+- **The error does not grow with the image.** The output tokens are 1.3e-3 to 3.7e-3 at every size, 16,384 tokens
+  included (3.5e-3), though the softmax there sums over 128 key blocks.
+- **The gates** (`GATES` in the tool) are 3 to 5 times the worst measured. End to end, 1.5e-2 is also llama.cpp's
+  own error against float64 (16.1). So an encoder within the gates is at least as close to float64 as llama.cpp's
+  CPU encoder; this one is 3 to 10 times closer. The tool exits with 1 when an image misses a gate.
+- **The control:** with `--control swap_xy` the gates are missed on `shapes_256x256` and `site_1184x608`:
+  - the fed layers are 0.31 and 0.38 off;
+  - the output tokens are 1.1 and 1.35 off;
+  - the first layer end to end is 2.0e-2 and 4.9e-2 off, just over its gate. The fed gate catches a single
+    layer's mistake by the widest margin.
+- **float16 weights:** 186,817 of Qwen4's 441.7 M BF16 values and 174,402 of Flash-Next's 444.1 M are not exact in
+  float16 (0.04%). None overflows, and all are tiny.
+- **Activation ranges** (`vision_reference.py stats`, the largest |value| over test images):
+  - the products' inputs stay well inside float16: GELU outputs up to 729 (Qwen4) and 814 (Flash-Next), the second
+    LayerNorm up to 189 and 203, Q, K and V up to 23;
+  - the residual reaches 1.06e4 on both, and stays float32.
+- **CPU tests** (`tests/test_vision.py`) run the same encoder on a miniature mmproj against the reference: one
+  image padded within one block, and one that spans both block sizes and several key blocks.
+
+### 16.3 The measurements behind the design (9.3)
+
+- **Static shapes** (`tools/vision_matmul_bench.py`: the FFN up projection, 4,096 × 1,152 by 1,152 × 4,304, in
+  half precision with `JITBEAM=2`):
+
+  | Form | Time | Rate |
+  |---|---:|---:|
+  | static | 1.66 ms | 24.4 TFLOP/s |
+  | symbolic row count | 12.23 ms | 3.3 TFLOP/s |
+  | 4,096 rows at a symbolic offset | 1.74 ms | 23.3 TFLOP/s |
+  | 512 rows at a symbolic offset | 0.24 ms | 20.8 TFLOP/s |
+
+  A first version over a symbolic patch count encoded 1,024 tokens in 5.3 s. With static blocks it took 1.17 s with
+  4,096-key steps, then 0.62 s with 512-key steps.
+- **Key steps** (attention per encode, Qwen4, `--keys`):
+
+  | Keys per step | 4,096 patches | 16,384 patches |
+  |---|---:|---:|
+  | 512 | 0.42 s | 6.8 s |
+  | 1,024 | 0.66 s | 10.5 s |
+  | 2,048 | 1.03 s | |
+  | 4,096 | 0.98 s | |
+
+  A 512-key step's scores are 16 MiB. tinygrad writes them out between its kernels, and at that size they stay in
+  the GPU's cache.
+- **The state's layout:** Q, K and V are (patches, heads, 72). Head-major, their ranges could not end on the 2 MiB
+  pieces that regions back. Moving them changed attention's time by under 1% (0.419 s against 0.417 s).
+
+### 16.4 What V1 leaves
+
+- **Attention is the encoder's time.** It ran at about 5 TFLOP/s: 67% of a 1,024-token encode and 97% of the
+  largest. That calls for V7's flash-style kernel, which keeps the scores on chip. At the products' 20 TFLOP/s,
+  attention at 16,384 tokens would take about 27 s instead of 106 s (inferred).
+- **The vision program set** is built at each start (4.2 to 4.9 minutes with an empty kernel cache) until V3 saves
+  it, keyed on `ugollm/vision` as well.
+  - The existing sets' keys do not cover `ugollm/vision`, and nothing V1 adds is under `ugollm/tg` or
+    `ugollm/qwen4`.
+  - Each saved set's key parts were recomputed after V1: the sources under `tg/` and `qwen4/`, and both batched
+    sets' sources. They equal those recorded in the maintainer's saved sets, so no set rebuilds.
+- **The state's memory** comes from regions outside the session pool's budget. V5 counts it in admission.
+- **Not compared apart:** the post LayerNorm (gated with the merger, as the head) and Flash-Next's largest image
+  (above).
