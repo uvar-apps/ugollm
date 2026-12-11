@@ -794,6 +794,7 @@ def main() -> int:
                     original(checkpoint)
 
                 runner._load = spy
+                runner.log = []  # the image calls' rotations ("rotate", 0, a, d), as the state check records them
                 try:
                     fed = start = runner.begin(prompt)
                     if runner._begin_error is not None:
@@ -817,8 +818,10 @@ def main() -> int:
                             if at_mark is not None:
                                 at_mark()
                     synchronize()
+                    joins = [int(e[3]) for e in runner.log if e[0] == "rotate"]
                 finally:
                     del runner._load  # the class's again
+                    runner.log = None
                 if logits is None or not np.isfinite(np.asarray(logits, dtype=np.float32)).all():
                     raise SystemExit("resume: no logits, or non-finite ones")
                 return {
@@ -830,6 +833,7 @@ def main() -> int:
                     "realigned loads": runner.realigned_loads - before[1],
                     "listed": listed,
                     "held": [(p.identity, p.first) for p in runner.frame.images],
+                    "joins": joins,
                 }
 
             def follow(p: dict[str, Any], logits: Any) -> tuple[int, list[float]]:
@@ -882,10 +886,25 @@ def main() -> int:
                     f"{before[0] - pos} before image {len(found) - len(before) + 1}" if before else "after the images"
                 )
 
-            def round_trip(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+            def table_angle(shifts: list[int]) -> float:
+                """The largest angle the float32 table's rows leave after rotations by `shifts`, which sum to 0: the
+                rotations multiply each key's rotated pairs by those rows, each a rounding of its exact angle, so
+                they cancel exactly only when the rows do (a shift and its negation do; +240, +56 and -296 do not).
+                The restated gate's allowance for it (section 18.3, decided 2026-12-11)."""
+                half = rope // 2
+                product = np.ones(half, dtype=np.complex128)
+                for d in shifts:
+                    row = np.asarray(vision.read_rows(abs(d), abs(d) + 1)[0], dtype=np.float64)
+                    z = row[:half] + 1j * row[half:]
+                    product *= z if d >= 0 else np.conj(z)
+                return float(np.max(np.abs(np.angle(product))))
+
+            def round_trip(a: dict[str, Any], b: dict[str, Any], allow: float = 0.0) -> dict[str, Any]:
                 """Keys (`state`'s) against the same keys after other rotations, over every attention block and MTP
                 given: the never-rotated dimensions' largest difference, the rotated dimensions' worst slot and RMS
-                (relative), the block keys' worst block (relative)."""
+                (relative), the block keys' worst block (relative). The gate: the never-rotated dimensions equal, the
+                rotated within 1e-3 a slot and the block keys within 1e-6 a block (V0's lines, 15.1), each plus
+                `allow`, the table's angle (`table_angle`; the restated gate, 18.3)."""
                 other, slot_, rms, block = 0.0, 0.0, 0.0, 0.0
                 axes: tuple[int, ...]
                 for key in a:
@@ -910,14 +929,15 @@ def main() -> int:
                     "rotated worst slot": slot_,
                     "rotated rms": rms,
                     "block keys worst block": block,
-                    "within V0's lines": bool(other == 0 and slot_ <= 1e-3 and block <= 1e-6),
+                    "table's angle": allow,
+                    "within the lines": bool(other == 0 and slot_ <= 1e-3 + allow and block <= 1e-6 + allow),
                 }
 
-            def same_calls(c: dict[str, Any], e: dict[str, Any], cut: int) -> dict[str, Any]:
+            def same_calls(c: dict[str, Any], e: dict[str, Any], cut: int, allow: float) -> dict[str, Any]:
                 """A state after the prompt against the control's, both from the same checkpoint at `cut` and the
                 same calls, only the keys before `cut` taken there and back by a rotation: in the first attention
                 block (only layers without positions before it) every key from `cut` on bit for bit, and the block
-                keys of the blocks that start there; before it, the round trip's rounding (V0's lines); deeper, each
+                keys of the blocks that start there; before it, the round trip's rounding (`round_trip`); deeper, each
                 family's rotated/never-rotated ratio within 1.2x V0's (15.1), as the state check."""
                 kc, ke = c["blk0.k"], e["blk0.k"]
                 differ = np.any(kc[:, :, cut:] != ke[:, :, cut:], axis=(0, 1, 3))
@@ -932,7 +952,7 @@ def main() -> int:
                         np.array_equal(bc[:, :, b0:], be[:, :, b0:])
                     )
                     before_c["blk0.blockkeys"], before_e["blk0.blockkeys"] = bc[:, :, :b0], be[:, :, :b0]
-                out["first block before the checkpoint"] = round_trip(before_c, before_e)
+                out["first block before the checkpoint"] = round_trip(before_c, before_e, allow)
                 v0 = V0_RATIOS["flash" if flash else "qwen4"]
                 ratios = compare_states(c, e)["ratios"]
                 out["deeper ratios"] = ratios
@@ -940,7 +960,7 @@ def main() -> int:
                 out["as predicted"] = bool(
                     out["first keys from the checkpoint identical"]
                     and out.get("first block keys from the checkpoint identical", True)
-                    and out["first block before the checkpoint"]["within V0's lines"]
+                    and out["first block before the checkpoint"]["within the lines"]
                     and deep
                 )
                 return out
@@ -1006,11 +1026,11 @@ def main() -> int:
                     elif variant == "edit before the images":
                         extra = tokenizer.encode("<|im_start|>user\nAn earlier message, edited away since.<|im_end|>\n")
                         at_load.clear()
-                        feed_prompt(
+                        at_load["joins"] = feed_prompt(
                             ids[:user] + extra + ids[user:],
                             mark=user,
                             at_mark=lambda d=at_load, k=user: d.update({"before": state(k)}),
-                        )
+                        )["joins"]
                         resume_at = user
                     else:
                         twin = mirrored(known[ident])
@@ -1055,13 +1075,17 @@ def main() -> int:
                         unrotated = got["logits"]
                         ok = ok and got["realigned"] == 0
                     if variant == "edit before the images":  # the keys at the load; the state against the control
-                        row["keys at the load"] = round_trip(at_load["before"], at_load["after"])
+                        # the keys before the checkpoint: the earlier request's joins, then the load's rotation back
+                        shifts = [*at_load["joins"], -sum(at_load["joins"])]
+                        allow = table_angle(shifts)
+                        row["rotations there and back"] = shifts
+                        row["keys at the load"] = round_trip(at_load["before"], at_load["after"], allow)
                         row["state against the control"] = same_calls(
-                            after_prompt["text before the images"], after_prompt[variant], user
+                            after_prompt["text before the images"], after_prompt[variant], user, allow
                         )
                         ok = (
                             ok
-                            and row["keys at the load"]["within V0's lines"]
+                            and row["keys at the load"]["within the lines"]
                             and row["state against the control"]["as predicted"]
                         )
                     if variant in ("edit before the images", "another image"):  # the rotation's own effect
@@ -1183,7 +1207,7 @@ def main() -> int:
                 rt = round_trip(before_image, after_load)
                 line = {"begin at": got["start"], "keys realigned (ranges)": got["realigned"], **rt}
                 line.update(against(got["logits"], cold_b))
-                line["passed"] = bool(rt["within V0's lines"] and got["start"] == k1 and got["realigned"] == 1)
+                line["passed"] = bool(rt["within the lines"] and got["start"] == k1 and got["realigned"] == 1)
                 edits[control or "B"] = line
                 expect = "PASS" if not control else "FAIL"
                 print(f"edit {control or 'B'}: {json.dumps(line)} -> {'PASS' if line['passed'] else 'FAIL'} ({expect})")
