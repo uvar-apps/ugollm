@@ -1,10 +1,9 @@
 # Vision: images through the mmproj files
 
-Status: plan, 2026-12-10; all seven decisions of section 13 answered by 2026-12-11. V0, V1 and V2 done and V3 built
-on 2026-12-11 (sections 15–18): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B, one session, and one line of
-V0's state gate waits on a decision of the maintainer (18.3). Without `--mmproj` a server refuses media parts with a
-400 (since V2). Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8), section 13 the
-decisions, sections 15–18 the results.
+Status: plan, 2026-12-10; all eight decisions of section 13 answered by 2026-12-11. V0 to V3 done on 2026-12-11
+(sections 15–18): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B, one session, held to the state gate as
+decision 8 restated it. Without `--mmproj` a server refuses media parts with a 400 (since V2). Sections 1–7 are the
+analysis, 8–9 the design, section 11 the steps (V0–V8), section 13 the decisions, sections 15–18 the results.
 
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
@@ -560,7 +559,7 @@ backed for the image (9.3).
 | V0. Reference and probes (done, section 15) | No serving code. (1) **Reference capture:** llama-server (CPU) with `--mmproj`, `--image-min-tokens 64` and `--image-max-tokens 16384` on each of the three files. Top-8 log-probabilities and a 16-token greedy continuation, for 7 image prompts: synthetic aligned PNGs at 64, 256, 1,024 and 4,096 tokens (the last spans three prefill calls; section 7 says how its size is chosen on Flash-Next), one 4:3 image, one aligned crop of a real screenshot, and one prompt with two images. Each reference's image token count is asserted against the expected grid. CPU time per image recorded. Stored as golden records under `tests/golden/vision/`. (2) **Encoder stages:** build `llama-mtmd-debug` in a separate build directory of `.ref` (the reference `llama-server` build is not reconfigured) and dump one image's stages. (3) **The frame-shift probe** of 9.5 (runs A and B, and 1, 8 and 64 rounds), on Qwen4 `UD-Q4_K_XL` and Flash-Next `UD-Q4_K_XL`, alone and with `--sessions 2 --batch-verify` and a second session decoding between B's shifted calls. (4) Confirm on Flash-Next that its table is a buffer the loaded programs read, as on Qwen4. (5) Read the original model's preprocessor configuration to confirm the bounds of decision 3 (64 to 16,384); a difference goes to the maintainer. | References stored for the three files. The probe's B equals A within a gate set from A's run-to-run spread, on both models, alone and in sessions, and the second session's request lines are unchanged. The rounding after 64 rounds is stated. Or the probe shows what else holds positions, and section 9.5 is revised before V1. |
 | V1. Encoder (done, section 16) | `ugollm.vision`: GGUF loading, the encoder in static blocks at symbolic offsets (9.3), attention in query tiles, its programs (saved from V3). `tools/vision_reference.py` (numpy float64). Encode times at 256, 1,024, 4,096 and 16,384 tokens. | Every stage within a gate set from its measured error against float64. The reference itself agrees with llama.cpp's stage dumps. Times and memory per size in section 10, replacing the estimates. |
 | V2. Preprocessing and requests (done, section 17) | Decoding, sizing, resize, patches, host tables. Image parts in messages, expansion of `<|image_pad|>`, identity ids, and the list of every place prompt ids reach (9.6). In a commit of its own, the 400 for media parts without `--mmproj` (decision 7, section 8). CPU tests. | Pixel-for-pixel agreement with llama.cpp's resize on unaligned images (or the gap measured and stated). No place indexes the vocabulary with a prompt id, or each one that does is handled. CPU suite green. Without `--mmproj`, an image, video or audio part gets a 400 and text requests are unchanged: the replay on the three files is IDENTICAL to main's. |
-| V3. Qwen4, one session (built, section 18; one gate line waits on a decision) | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do), the image that spans three prefill calls included. Proof of section 8 on the three files. Build time and disk of the vision set stated. |
+| V3. Qwen4, one session (done, section 18) | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do), the image that spans three prefill calls included. Proof of section 8 on the three files. Build time and disk of the vision set stated. |
 | V4. Flash-Next, one session | The same for Flash-Next `UD-Q4_K_XL`, copied, not shared, where it differs. | As V3, on Flash-Next, with its largest multi-call reference (section 7). |
 | V5. Sessions | The vision runner on `--sessions N --batch-verify` for both models. Admission counts image tokens. | An image request beside text requests: the text requests' lines equal those of the same run without the image request, as far as the decision of 2026-12-07 (docs/07, 8) allows. The image request's output equals V3's and V4's alone within the gate. First start at the production session counts under `FLOOR_GIB`. |
 | V6. Reuse | Identity ids through the engine, rotation back on reuse, a session taken over, checkpoints. | A second turn after an image runs only its new tokens. A turn that resumes from a checkpoint inside an image, or in the 3 tokens after it, gives the same output as a cold run, within the gate, with no second rotation. An edit before an image gives the same output as a cold run of the edited prompt, within the gate. A different image of the same size is never reused. |
@@ -607,6 +606,13 @@ backed for the image (9.3).
    working model runs, so it needs your approval on its own. It would be a separate commit with its own proof.
    **Approved on 2026-12-11: return a 400.** Image, video and audio parts are refused in `server/app.py` (section
    8), in a commit of its own in V2, proven by the replay on the three files.
+8. **The state gate's rotated lines** (asked after V3, section 18.3). V3's rotation by the same two rows for every
+   slot rounds as the float32 table's angles do, which V0's fixed lines (1e-3, 1e-6) do not allow at the
+   workload's positions. Restate those lines to the table's rounding (recommended), or make the rotation exact with
+   each slot's own rows.
+   **Decided on 2026-12-11: restate,** with the llama.cpp yardstick taken at the frame's positions, where the keys
+   are (asked after the first restated runs: at llama.cpp's own positions, a short prompt with large images failed
+   it, section 18.3). Section 15.1 gives the restated gate; V3 and V4 are held to it.
 
 ## 14. Risks and open questions
 
@@ -761,6 +767,19 @@ between the calls. First attention block, relative RMS / worst slot:
 - **The deeper blocks:** each family's ratio at most 1.2× that of A in other calls (B: at most 1.04×; a miss:
   4× to 590×).
 - **Memory:** the lowest free memory was 42.6 GiB on Qwen4 and 14.5 GiB on Flash-Next, in sessions.
+
+**The rotated lines, restated on 2026-12-11** (decision 8, section 18.3). V0's probe turned its keys back with each
+slot's own rows, which undo a rotation exactly; V3's runner turns all keys by the same two rows, which round as the
+float32 table's angles do, more at higher positions. The first block's rotated lines are now:
+- in each segment of the prompt (cut at each image's first slot), every slot's rotated dimensions within 1e-3, and
+  every block key within 1e-6, each plus the angle error the float32 table's rounding gives it there. The tool
+  computes that angle by replaying the run's writes and rotations on the table's own rows;
+- and that angle under the table's own difference from llama.cpp's float32 angles at the frame's positions, where
+  the keys are. At llama.cpp's own positions the yardstick would be too small whenever the images' savings are large
+  against the positions: the frame puts the keys where float32 angles round more coarsely.
+
+The never-rotated line, the deeper line and the controls stay. Where a prompt's "A in other calls" is bit for bit A
+(a short text before the image), the deeper line takes V0's ratios above.
 
 ### 15.2 The encoder's stages (V0, item 2)
 
@@ -1246,21 +1265,23 @@ were resized down to the grid. Times are in ms, the median of 3:
 
 ## 18. V3 results (2026-12-11)
 
-V3 is built: `ugollm serve --mmproj` takes images on Qwen4-35B-A3B, one session. One line of V0's state gate is
-missed, by a cause that is measured; it waits on a decision of the maintainer (18.3).
+V3 is done: `ugollm serve --mmproj` takes images on Qwen4-35B-A3B, one session. One line of V0's state gate was
+missed, by a cause that was measured, and the maintainer restated it (decision 8, 18.3).
 - **The references pass on both files** (18.2): `UD-Q4_K_XL` has llama.cpp's most likely token at 110 of 112
   positions, mean log-probability difference 0.031; `UD-Q8_K_XL` 112 of 112, 0.011. The gates are 102 of 112 and
   0.22, and 103 of 112 and 0.11. `board_4096`, which spans three calls, is within them on both.
-- **The state gate** (18.3), on `two_images` and on a 17,862-token layout made by the tool, on both files:
-  - the first attention block's never-rotated dimensions are equal, and every slot's rotated dimensions are within
-    1e-3 (8.6e-4 at worst);
+- **The state gate** (18.3), on `two_images` and on a 17,862-token layout made by the tool, on both files, passes
+  as restated by decision 8:
+  - the first attention block's never-rotated dimensions are equal;
+  - every slot's and block's rotated dimensions are within 1e-3 and 1e-6 plus the angle error the float32 table's
+    rounding gives them, which the tool computes by replaying the run's writes and rotations. That angle (at most
+    5.9e-4 rad) is under the table's own difference from llama.cpp's float32 angles at the frame's positions;
   - the deeper blocks are within 1.2× of "A in other calls";
-  - every control fails as it must;
-  - the block keys miss 1e-6: 9.7e-6 on `two_images` and 2.4e-4 on the long layout. A rotation by the same two rows
-    for every slot, as V3's runner makes it, rounds as the float32 table's angles do, which grows with position. The
-    gate came from V0's probe, which never rotated that way. Every measured block key is within the angle the tool
-    predicts from the table, and that angle (at most 5.9e-4 rad) is under the table's own difference from
-    llama.cpp's float32 angles (9.8e-4 rad) at the same positions.
+  - every control fails as it must.
+
+  Under V0's fixed lines the block keys missed 1e-6: 9.7e-6 on `two_images` and 2.4e-4 on the long layout. V3's
+  rotation turns every key by the same two rows, which round as the float32 table's angles do, more at higher
+  positions, where V0's probe turned each slot by its own rows.
 - **Text through the vision runner** (18.4) is bit-identical to the session alone, logits and state, over 1,000
   tokens. A text request after an image starts over and equals a cold run bit for bit. A second turn that extends an
   image request runs only its new tokens.
@@ -1396,8 +1417,9 @@ deeper ratio is the largest over the blocks after the first.
 | Q4 `long`: the past not rotated | 0 | 1.39 | 1.32 | 84 | 135 | 2.8 |
 | Q4 `long`: rows and columns swapped | 0 | 1.97 | 1.70 | 12.6 | 27.9 | 1.00 |
 | Q4 `long`: image tokens at plain rows | 0 | 1.93 | 1.61 | 11.3 | 19.8 | 1.00 |
-| Gate (15.1), `long` | 0 | 1e-3 | 1e-6 | ≤ 1.46 | ≤ 1.57 | ≤ 1.27 |
+| V0's gate (15.1), `long` | 0 | 1e-3 | 1e-6 | ≤ 1.46 | ≤ 1.57 | ≤ 1.27 |
 
+Against V0's fixed lines, as the first runs were judged:
 - **Passed:** the never-rotated dimensions, every slot's rotated dimensions (worst 8.6e-4), and the deeper blocks.
   On `long` the deeper line is met as written, against this run's own "A in other calls" (1.2× of 1.22, 1.31 and
   1.06 on Q4; 1.21, 1.32 and 1.06 on Q8). On `two_images` that baseline is degenerate: its text before the image is
@@ -1405,7 +1427,8 @@ deeper ratio is the largest over the blocks after the first.
 - **Every control fails,** in the first block (all) and in the deeper ratios (all but the pad rows). Q8's controls
   fail by the same margins (within 10% of Q4's). The MTP block keys' ratio, not in the table, catches the swapped and
   plain rows (2.3 to 2.5 against at most 1.03 for B).
-- **Missed: the block keys' line,** 9.7e-6 and 2.4e-4 against 1e-6, on both files.
+- **Missed: the block keys' line,** 9.7e-6 and 2.4e-4 against 1e-6, on both files. What follows explains it; the
+  gate restated by decision 8 (below) is met.
 
 **Why the block keys miss.** V3's runner turns every cached key by D with the same two rows for every slot: back
 with row 0 and forward with row D. A key written at position p then holds the angle fl(p·f) + fl(D·f), where
@@ -1442,12 +1465,30 @@ which undo the forward rotation exactly. That is why it measured 1.4e-7 and the 
   - the half keys' line (8.3e-4 at 17.9k against 1e-3) would be missed from a few tens of thousands of positions on,
     by the same cause.
 
-**A decision for the maintainer.** Either (1) restate the first block's rotated lines: every slot and block within
-the angle the float32 table's rounding allows at the prompt's positions (the tool's prediction), and that angle
-under the table's own difference from llama.cpp's float32 angles. The never-rotated, deeper and control lines stay as
-written. Or (2) make the rotation exact, with each slot's own rows as V0's probe made them: table slices at an offset
-for text, rows built on the host for image tokens. Then B equals A to rounding at any position, and the gate stays.
-Asked on 2026-12-11.
+**Decision 8: the gate restated** (the maintainer, 2026-12-11; section 15.1). The other option was an exact
+rotation with each slot's own rows, as V0's probe made them. The first restated runs measured the llama.cpp
+yardstick at llama.cpp's positions, and `two_images` failed it: its llama.cpp positions stay under 60, while the
+frame puts the same keys at up to 355, where float32 angles round about 8 times more coarsely. The yardstick is now
+taken at the frame's positions (decided the same day). The prediction now replays the run's own writes and
+rotations; two images in one call turn the past once, by their summed saving.
+
+**Under the restated gate**, 2026-12-11, both layouts pass on both files, and every control fails:
+
+| Layout | Frame's added angle, worst | Table vs llama.cpp, at the frame's positions | At llama.cpp's positions | One float32 ulp, largest frame angle | B |
+|---|---|---|---|---|---|
+| `long` (positions to 17,861) | 5.9e-4 | 9.8e-4 | 9.8e-4 | 2.0e-3 | PASS on Q4 and Q8 |
+| `two_images` (positions to 355) | 1.5e-5 | 1.8e-5 | 2.2e-6 | 3.1e-5 | PASS on Q4 and Q8 |
+
+- Every segment's measured slots and blocks are within 1e-3 and 1e-6 plus their predicted angle (the tables
+  above).
+- The deeper line is met against `long`'s own "A in other calls", and against V0's ratios on `two_images`.
+- **`long` varies from one process to the next,** unlike `two_images`, which was bit-identical across processes.
+  The runs above are the second of each file. Their keys / block keys / MTP keys ratios were 1.19 / 1.33 / 1.04 on
+  Q4 (A in other calls 1.21 / 1.33 / 1.05) and 1.24 / 1.37 / 1.07 on Q8 (1.19 / 1.31 / 1.05). The first runs'
+  ratios are in the first table. B stays within 1.05× of its own run's A in other calls. The cause is taken to be
+  Qwen4's variation between starts (18.6), inferred, not traced.
+- The cost the gate accepts: on a short prompt with large images, the frame's keys round more than llama.cpp's own
+  (1.5e-5 rad on `two_images`), as any float32 table does at the frame's positions.
 
 ### 18.4 Text through the vision runner, and reuse
 
@@ -1511,8 +1552,8 @@ with V3's commits), one server at a time, on one scratch copy of main's saved se
 
 ### 18.7 What V3 leaves
 
-- **The block keys' gate** (18.3): the maintainer's decision. The half keys' line is inferred to be missed at a few
-  tens of thousands of positions, by the same cause.
+- **Positions beyond the long layout's 17,861** were not run. The restated gate scales with them (inferred: about
+  0.03 rad of rounding at the native context's end, for the frame and for any float32 table alike).
 - **For V5:** a request that never starts (refused by a full queue, cancelled or timed out while waiting) leaves its
   pictures' counts in the registry, and their pixels with them. They are to be freed when the engine drops a
   request.
