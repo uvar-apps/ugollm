@@ -1,6 +1,6 @@
 """Image parts of chat requests: taken from the messages, prepared, and written into the prompt as identity ids
 (docs/08-vision.md, sections 9.1, 9.6 and 9.7). `Images` is the media handler `--mmproj` gives the server
-(`ugollm.server.app.MediaHandler`); nothing installs it before V3.
+(`ugollm.server.app.MediaHandler`, installed by `ugollm.vision.serve`).
 
 - **Parts.** Images are taken from user messages only, as OpenAI's API has them: `image_url` parts, whose
   `image_url` is `{"url": ...}` or the URL itself, or `image` parts holding the URL. Each is a `data:` URL of a PNG
@@ -17,7 +17,7 @@
   different pixels never share one, and a serial is never given twice. Prompt reuse matches token ids, so it reuses
   an image's state only for the same image. The ids are far above both vocabularies (248,320 tokens): the sampler's
   penalties skip them (`engine/sampling.py`), and the vision runner turns them back into `<|image_pad|>` before
-  any of a model's code reads them (`to_model`; V3). Section 17 lists every place prompt ids reach.
+  any of a model's code reads them (`to_model`, `ugollm.vision.runner`). Section 17 lists every place prompt ids reach.
 - **A request without images** takes exactly the path it takes without `--mmproj`: one render, one encode.
 """
 
@@ -52,13 +52,20 @@ class VisionTokens:
 
 
 class Registry:
-    """Identity ids by image content, and the prepared pictures until the vision runner releases them (V3)."""
+    """Identity ids by image content, and the prepared pictures from the request that brings them until the runner
+    takes them (`claim`).
+
+    A picture is counted once for each request prompt it was added to and once less for each `claim`, and kept while
+    the count is above zero: a request waiting in the queue still finds its pictures after an earlier request with
+    the same image took them. A request that never starts (refused by a full queue, cancelled or timed out while
+    waiting) leaves its count behind, and with it the picture's pixels (an open item, docs/08-vision.md, 18)."""
 
     def __init__(self, base: int = IDENTITY_BASE) -> None:
         self.base = base
         self._lock = threading.Lock()
         self._ids: dict[bytes, int] = {}
         self._pictures: dict[int, image.Picture] = {}
+        self._counts: dict[int, int] = {}
 
     def add(self, picture: image.Picture) -> int:
         """The picture's identity id, given on its content's first sight; keeps the picture for the runner."""
@@ -67,16 +74,35 @@ class Registry:
             if ident is None:
                 ident = self._ids[picture.digest] = self.base + len(self._ids)
             self._pictures[ident] = picture
+            self._counts[ident] = self._counts.get(ident, 0) + 1
             return ident
 
     def picture(self, ident: int) -> image.Picture | None:
         with self._lock:
             return self._pictures.get(ident)
 
+    def claim(self, ident: int) -> image.Picture | None:
+        """The picture of `ident` for a request that starts, counted off; None when none is kept."""
+        with self._lock:
+            picture = self._pictures.get(ident)
+            left = self._counts.get(ident, 0) - 1
+            if left > 0:
+                self._counts[ident] = left
+            else:
+                self._counts.pop(ident, None)
+                self._pictures.pop(ident, None)
+            return picture
+
+    def kept(self) -> int:
+        """Pictures kept."""
+        with self._lock:
+            return len(self._pictures)
+
     def release(self, ident: int) -> None:
-        """Drops a picture's pixels; its content keeps its id."""
+        """Drops a picture's pixels whatever its count; its content keeps its id."""
         with self._lock:
             self._pictures.pop(ident, None)
+            self._counts.pop(ident, None)
 
 
 @dataclass(frozen=True)

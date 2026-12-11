@@ -232,3 +232,14 @@ def test_server(kind: str) -> None:
             engine.stop()
             thread.join(5)
     assert prompts[0] == prompts[1]
+
+
+def test_registry_counts_requests() -> None:
+    pixels = np.zeros((32, 32, 3), dtype=np.uint8)
+    pic = image.Picture(pixels, image.digest(pixels))
+    reg = vr.Registry()
+    a, b = reg.add(pic), reg.add(pic)  # two requests bring the same image
+    assert a == b and reg.kept() == 1
+    assert reg.claim(a) is pic and reg.kept() == 1  # the first starts: the second still finds it
+    assert reg.claim(a) is pic and reg.kept() == 0
+    assert reg.claim(a) is None
