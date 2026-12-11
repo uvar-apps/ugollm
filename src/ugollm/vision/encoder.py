@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import functools
 import math
+from collections import OrderedDict
 from typing import Any
 
 import numpy as np
@@ -49,6 +50,7 @@ UNIT = 512  # the patch count's padding, the attention tile and the smallest blo
 BLOCKS = (4096, 512)  # patches per call of the dense programs, largest first
 KEYS = (512,)  # keys per attention step, largest first
 REGION_PATCHES = 8192  # with the state in regions, the largest image's patch count is a multiple of this
+TABLES_BYTES = 256 << 20  # host memory the grid tables kept for later images of the same grid may take
 
 
 def cover(n: int, sizes: tuple[int, ...]) -> list[tuple[int, int]]:
@@ -187,6 +189,10 @@ class Encoder:
         for kb in self.keys:
             self.programs[f"att_step{kb}"] = make(f"att_step{kb}", functools.partial(self._att_step, kb))
         self.n = self.padded = 0
+        # per grid (patches down, across), the tables `prepare` writes that depend on the grid only, most recently
+        # used last: 60 to 75% of an image's host time (docs/08-vision.md, 17.5), and a coding agent's screenshots
+        # repeat their grid. Changed in place only, so that a program set's save does not write it.
+        self._tables: OrderedDict[tuple[int, int], tuple[np.ndarray, ...]] = OrderedDict()
 
     # --- programs ------------------------------------------------------------------------------------------------
 
@@ -280,20 +286,37 @@ class Encoder:
         if padded > self.max_patches:
             raise ValueError(f"image {w}x{h} has {n} patches; the encoder's buffers hold {self.max_patches}")
         self.back(padded)
-        order = grid.merge_order(ph, pw, s.merge)
-        cos, sin = grid.rotary(order, pw, s.head_dim)
+        order, cos, sin, positions = self.grid_tables(ph, pw)
         pad = padded - n
 
         def padded_rows(a: np.ndarray, fill: float = 0.0) -> np.ndarray:
             return np.concatenate([a, np.full((pad, *a.shape[1:]), fill, dtype=np.float32)])
 
         _write(self.patch_in, padded_rows(grid.patches(image.astype(np.float32), s.patch, order)))
-        _write(self.pos_in, padded_rows(grid.positions(self.table, ph, pw, order)))
+        _write(self.pos_in, padded_rows(positions))
         _write(self.cos_in, padded_rows(cos, 1.0))
         _write(self.sin_in, padded_rows(sin))
         _write(self.key_mask, np.concatenate([np.zeros(n, np.float32), np.full(pad, -np.inf, np.float32)]))
         self.n, self.padded = int(n), int(padded)
         return self.n
+
+    def grid_tables(self, ph: int, pw: int) -> tuple[np.ndarray, ...]:
+        """The merge order, the rotary rows (cos, sin) and the interpolated position table of a grid of ph x pw
+        patches, from the cache when an earlier image had that grid. A grid's tables over `TABLES_BYTES` are not
+        kept; others push out the least recently used."""
+        key = (ph, pw)
+        found = self._tables.get(key)
+        if found is not None:
+            self._tables.move_to_end(key)
+            return found
+        order = grid.merge_order(ph, pw, self.s.merge)
+        cos, sin = grid.rotary(order, pw, self.s.head_dim)
+        found = (order, cos, sin, grid.positions(self.table, ph, pw, order))
+        if sum(a.nbytes for a in found) <= TABLES_BYTES:
+            self._tables[key] = found
+            while sum(a.nbytes for t in self._tables.values() for a in t) > TABLES_BYTES:
+                self._tables.popitem(last=False)
+        return found
 
     def back(self, patches: int) -> None:
         """Backs every state region for `patches` patches (whole grains; more stays backed). MemoryError, with what

@@ -255,3 +255,4 @@ def test_tiny_encoder_matches_the_reference(tmp_path: Path) -> None:
         assert err < 5e-3 and res < 5e-3, (h, wd, err, res)
         again = enc.encode(image)  # the programs, now captured, give the same values
         assert np.array_equal(out, again)
+        assert list(enc._tables) == [(h // 16, wd // 16)]  # the grid's tables, built once and reused
