@@ -1781,20 +1781,21 @@ Qwen4-35B-A3B and `--draft-temperature 1 --sessions 4 --batch-verify` on Qwen3.8
 maintainer's decision (20.6): with `--mmproj`, the sessions' positions fall below the native context on Flash-Next
 `UD-Q4_K_XL` and Qwen4 `UD-Q8_K_XL`.
 - **On a session other than the first** (20.2), every check of V3 and V4 gives V3's and V4's numbers: the references
-  (111/112, 110/112, 112/112), the state gate on `two_images` and on the long layout with every control failing,
-  text through the image program bit for bit, and reuse.
+  (111/112, 110/112, 112/112), the state gate on `two_images` and on the long layout (not run on `UD-Q8_K_XL`) with
+  every control failing, text through the image program bit for bit, and reuse.
 - **Image calls between batched cycles** (20.2, `beside`): two text sessions, the first among them, decode in
   batched cycles between an image session's calls of the long layout (9 calls, two of them rotating 16,384 slots of
   the past). Their rows equal, bit for bit, the same schedule's without the image calls, on the three files; the
   image session's logits equal those of its calls run alone.
-- **At the server** (20.4): the agent replay with image requests beside it (`max_tokens` 1, never decoding; 57 on
-  Flash-Next, 8 of them 16,384-token images, 409 on Qwen4 `UD-Q4_K_XL`, 60 on `UD-Q8_K_XL`): the replay's request
-  lines are IDENTICAL to main's on the three files. Every image reply is the token the runner gives alone, and a
-  16-token image request after each replay is llama.cpp's 16 tokens.
+- **At the server** (20.4): the agent replay with image requests beside it (`max_tokens` 1, never decoding; on
+  Flash-Next 57, 8 of them 16,384-token images, and 60 on the committed code; 409 on Qwen4 `UD-Q4_K_XL`, 60 on
+  `UD-Q8_K_XL`): the replay's request lines are IDENTICAL to main's on the three files. Every image reply is the
+  token the runner gives alone, and a 16-token image request after each replay is llama.cpp's 16 tokens.
 - **Admission counts an image's memory** (20.3), measured: an encode of a 16,384-token image took 4.5 GiB on
   Flash-Next, 2.6 GiB of it the host's grid tables. Those are now made a band of rows at a time, bit for bit the same
   (`ugollm.vision_sessions.grid`): the encode takes 2.6 GiB, and four 16,384-token requests sent at once with two
-  text requests all finish, one encode at a time, the machine's free memory at least 8.7 GiB.
+  text requests all finish, one encode at a time, the machine's free memory at least 8.7 GiB, on the committed code
+  too.
 - **The vision set** (20.5) is built by a sessions server in 135 s under the key a single-session server uses, and
   loads in both.
 - **Without `--mmproj`** (20.7) the replay is IDENTICAL to main's on the three files at production flags.
@@ -1940,6 +1941,11 @@ every 20 ms around lone requests:
     free above the machine's floor". The text requests finished.
   - Banded (2.67 GiB): all six finished; the four encodes ran one at a time (116.6, 114.1, 114.7 and 116.3 s) and
     the image requests ended after 141, 277, 416 and 554 s. The lowest free memory was 8.71 GiB.
+  - On the committed code (18a95dd, 2.92 GiB with the slack), 2026-12-12: all six finished. The first encode found
+    no room within the positions' budget and idle session 0 gave its 16,384 positions up; the encodes ran one at a
+    time (114.9, 115.7, 116.2 and 115.2 s), the image requests ended after 138, 288, 425 and 561 s, and the lowest
+    free memory was 8.73 GiB. (The text requests' replies differ from the run before in a word, as decision 3 of
+    docs/07 allows: they decode beside other requests.)
 - **The 16,384-token picture's 16-token reply** (a synthetic 4096×4096 PNG: a gradient, four shapes, stripes) is the
   same text with the whole-grid and the banded tables ("Thinking Process:\n1.  **Analyze the Request:** The user
   wants"). No llama.cpp reference was captured for it (its CPU run takes about 32 minutes, 16.1).
@@ -1950,12 +1956,14 @@ HANDOFF.md, 3.3: the change's tree at production flags with `--mmproj`, the 8 gr
 `tools/agent_bench.py`, and beside them one client sending V0's reference prompts as image requests (`max_tokens` 1,
 greedy, one at a time, back to back), until the replay ends or the client is stopped. Then, alone, the 16-token
 `shapes_64` request and the 16,384-token picture. The replay's lines are filtered by request id and compared with
-main's (V4's batch 1, the same lines main and V4's tree gave).
+main's (V4's batch 1, the same lines main and V4's tree gave). The first two Flash-Next runs preceded the banded
+tables and the slack (20.3); the Qwen4 runs and the third Flash-Next run ran the server code as committed.
 
 | File | Image requests beside | During steps | Replay's lines | Image replies as alone | 16-token request | 16,384-token picture alone |
 |---|---|---|---|---|---|---|
 | Flash-Next `UD-Q4_K_XL` (first start: the set built) | 57, eight of them 16,384 tokens | 0–3 | IDENTICAL | 57 of 57 | llama.cpp's | 143.6 s |
 | Flash-Next `UD-Q4_K_XL` (text only after start) | none | — | IDENTICAL | — | llama.cpp's | — |
+| Flash-Next `UD-Q4_K_XL` (committed code, 18a95dd) | 60 | 0–1 | IDENTICAL | 60 of 60 | llama.cpp's | 138.0 s |
 | Qwen4 `UD-Q4_K_XL` | 409 | 0–5 | IDENTICAL | 409 of 409 | llama.cpp's | 122.6 s |
 | Qwen4 `UD-Q8_K_XL` | 60 | 0–1 | IDENTICAL | 60 of 60 | llama.cpp's | 122.5 s |
 
@@ -1974,8 +1982,8 @@ main's (V4's batch 1, the same lines main and V4's tree gave).
     image prompts back to back keeps a prefill call in every round. This is the production engine's order with any
     stream of new prompts, images or not (inferred: not measured with text prompts).
 - **Memory** (`FLOOR_GIB` 5 on Flash-Next, 10 on Qwen4): the lowest free memory was 6.8 GiB on Flash-Next's first
-  start (the old estimate, and 1.85 GiB of compile workers, 20.5), 40.5 GiB on `UD-Q4_K_XL` and 25.5 GiB on
-  `UD-Q8_K_XL`.
+  start (the old estimate, and 1.85 GiB of compile workers, 20.5), 8.8 GiB on the committed code (in the worst case
+  after the replay, 20.3), 40.5 GiB on `UD-Q4_K_XL` and 25.5 GiB on `UD-Q8_K_XL`.
 
 ### 20.5 The vision set: built by a sessions server, loaded by both
 
@@ -1995,20 +2003,26 @@ The vision parts take, at production flags: the encoder's weights (about 0.9 GiB
 (0.92 GiB on Flash-Next, 2.25 GiB on Qwen4, shared by the sessions' copies) and smaller buffers. What is taken comes
 off the sessions' positions, as for the batched programs.
 
-| File | Taken | Positions without `--mmproj` (main) | Positions with `--mmproj` | Native context |
+| File | Taken | Positions without `--mmproj` | Positions with `--mmproj` | Native context |
 |---|---:|---:|---:|---:|
-| Flash-Next `UD-Q4_K_XL` | 2.0–2.2 GiB | 315,538 | 230,900–238,386 | 262,144 |
-| Qwen4 `UD-Q4_K_XL` | 4.0 GiB | 1,760,115 | 1,580,727–1,584,711 | 1,048,576 |
-| Qwen4 `UD-Q8_K_XL` | 3.7 GiB | 1,082,562 | 914,592–916,382 | 1,048,576 |
+| Flash-Next `UD-Q4_K_XL` | 2.0–2.2 GiB | 303,471–315,538 | 226,080–238,386 | 262,144 |
+| Qwen4 `UD-Q4_K_XL` | 3.9–4.0 GiB | 1,752,516–1,760,115 | 1,580,727–1,584,711 | 1,048,576 |
+| Qwen4 `UD-Q8_K_XL` | 3.7 GiB | 1,073,606–1,082,562 | 914,592–916,382 | 1,048,576 |
+
+The sessions' positions vary between starts with the machine's free memory at start. Without `--mmproj`: V4's proof
+starts (19.6) and this step's (20.7). With it: every start of 20.2 to 20.4 that loaded the vision set (the start that
+built it, 20.5, served 169,414 on Flash-Next). Each position takes 29.25 KiB on Flash-Next and 24.75 KiB on
+`UD-Q8_K_XL`.
 
 - **On Flash-Next and Qwen4 `UD-Q8_K_XL` the sessions' positions with `--mmproj` are fewer than the native
   context.** A request longer than the sessions' positions takes positions from younger requests and then ends with
   "no memory for positions up to N" (`ugollm.sessions.engine._room`). Without `--mmproj` both files keep more than
   their native context.
-- **What could be recovered,** inferred from the measured sizes: laying the image prefill's arena over the model's
-  programs' arenas (no two of these programs run at once) would give back about 33,000 positions on Flash-Next (to
-  about 264,000 to 271,000) and about 95,000 on `UD-Q8_K_XL` (to about 1.01 million, still short). The encoder's
-  weights alone take more than `UD-Q8_K_XL` has above its native context (about 0.8 GiB). Not built: this is the
+- **What could be recovered,** inferred from the measured sizes, not built: laying the image prefill's arena over
+  the model's programs' arenas (no two of these programs run at once) would give back about 33,000 positions on
+  Flash-Next (0.92 GiB: to about 259,000 to 271,000, short of the native context at the lowest start) and about
+  95,000 on `UD-Q8_K_XL` (2.25 GiB: to about 1.01 million, still short). The encoder's weights alone (about 0.9 GiB)
+  take more than `UD-Q8_K_XL` has above its native context without `--mmproj` (0.6 to 0.8 GiB). This is the
   maintainer's decision (rule 8).
 
 ### 20.7 The proofs of section 8
@@ -2039,7 +2053,7 @@ nothing these servers run.
   under a steady load it can wait long. Not measured.
 - **A first start that builds the vision set** serves fewer positions until restarted (20.5).
 - **The waiting requests' pictures** are bounded by the floor check at arrival, not counted against an encode's
-  room.
+  room. That refusal (a 429 under the floor) never fired on a server in these runs; a CPU test covers it.
 - **Flash-Next's encode time** (19.7): 7.4 to 10.6 s at 4,096 tokens here, against 14.1 s in V4's check; 114 to 128 s
   at 16,384 tokens, against Qwen4's 109 s. Not looked into.
 - **Not V5's:** the items 18.7 gives V6 and V7.
