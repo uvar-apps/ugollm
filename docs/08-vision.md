@@ -1619,7 +1619,8 @@ V4 is done: `ugollm serve --mmproj` takes images on Qwen3.8-Flash-Next `UD-Q4_K_
 - **`tools/vision_check.py`** takes Flash-Next. It builds the runner with `make_runner` from the arguments
   `ugollm serve MODEL --mmproj FILE --program-cache DIR` parses to, so the check runs what a server runs. Flash-Next
   has its own references gate and V0 ratios (19.2, 19.3). The long layout takes its chat turns from the model's
-  `two_images` reference, which leaves Qwen4's layout as it was.
+  `two_images` reference, which leaves Qwen4's layout as it was: rerun on `UD-Q8_K_XL` with the changed tool, it
+  has V3's first image slot (16,518) and positions (to 17,861), B passes and every control fails.
 - **Tests (CPU),** `tests/test_vision_flash.py`:
   - the refusals;
   - the dispatch: Flash-Next with `--mmproj` to `ugollm.vision_flash.serve`, Qwen4 to `ugollm.vision.serve`, and
