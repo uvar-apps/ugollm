@@ -1247,19 +1247,20 @@ were resized down to the grid. Times are in ms, the median of 3:
 ## 18. V3 results (2026-12-11)
 
 V3 is built: `ugollm serve --mmproj` takes images on Qwen4-35B-A3B, one session. One line of V0's state gate is
-missed, by a cause that is understood; it waits on a decision of the maintainer (18.3).
+missed, by a cause that is measured; it waits on a decision of the maintainer (18.3).
 - **The references pass on both files** (18.2): `UD-Q4_K_XL` has llama.cpp's most likely token at 110 of 112
   positions, mean log-probability difference 0.031; `UD-Q8_K_XL` 112 of 112, 0.011. The gates are 102 of 112 and
   0.22, and 103 of 112 and 0.11. `board_4096`, which spans three calls, is within them on both.
-- **The state gate** (18.3), on `two_images` on both files:
+- **The state gate** (18.3), on `two_images` and on a 17,862-token layout made by the tool, on both files:
   - the first attention block's never-rotated dimensions are equal, and every slot's rotated dimensions are within
-    1e-3 (7.3e-4 and 8.6e-4 at worst);
-  - the block keys miss 1e-6: 9.7e-6 at worst on both files. A rotation by constant rows, as V3's runner makes it,
-    rounds as the float32 table's angles do, and the gate came from V0's probe, which never rotated that way.
-    The angle bound computed from the table itself is 1.5e-5;
-  - the deeper blocks are within 1.2× of V0's "A in other calls" ratios. This run's own "A in other calls" is
-    bit-identical to A, so it gives no ratio to compare with;
-  - every control fails as it must.
+    1e-3 (8.6e-4 at worst);
+  - the deeper blocks are within 1.2× of "A in other calls";
+  - every control fails as it must;
+  - the block keys miss 1e-6: 9.7e-6 on `two_images` and 2.4e-4 on the long layout. A rotation by the same two rows
+    for every slot, as V3's runner makes it, rounds as the float32 table's angles do, which grows with position. The
+    gate came from V0's probe, which never rotated that way. Every measured block key is within the angle the tool
+    predicts from the table, and that angle (at most 5.9e-4 rad) is under the table's own difference from
+    llama.cpp's float32 angles (9.8e-4 rad) at the same positions.
 - **Text through the vision runner** (18.4) is bit-identical to the session alone, logits and state, over 1,000
   tokens. A text request after an image starts over and equals a cold run bit for bit. A second turn that extends an
   image request runs only its new tokens.
@@ -1272,7 +1273,7 @@ missed, by a cause that is understood; it waits on a decision of the maintainer 
     main's own three starts differ from each other, and the change's two starts are identical to each other and to
     main's third;
   - an image request through the server gives llama.cpp's 16 greedy tokens exactly, on both files;
-  - the goldens were not run: V3 changes no file they execute.
+  - the goldens were not run: they import nothing V3 changes (18.6).
 
 ### 18.1 What was built
 
@@ -1371,52 +1372,82 @@ positions with llama.cpp's top token at least the text record's less 5 points (1
 
 ### 18.3 The state gate
 
-`tools/vision_check.py state` on `two_images` (356 tokens; images of 256 and 64 tokens two slots apart, the first
-at slot 17): A
-makes the same calls with every call's rows written at llama.cpp's positions and no rotation. B is the production
-run, rotated back by the frame's total afterwards. The deeper ratio is the largest over the blocks after the first.
+`tools/vision_check.py state`, 2026-12-11, on two layouts. A makes the same calls with every call's rows written at
+llama.cpp's positions and no rotation. B is the production run, rotated back by the frame's total afterwards. The
+deeper ratio is the largest over the blocks after the first.
+- **`two_images`:** 356 tokens; images of 256 and 64 tokens two slots apart (one call), the first at slot 17.
+- **`long`**, made by the tool, at the workload's positions:
+  - 16,518 tokens of `HANDOFF.md`, `AGENTS.md` and this document, ending off the 4-slot grid;
+  - `landscape_1024`'s image (1,024 tokens), then 39 tokens of text;
+  - `shapes_256`'s image (256 tokens) at slot 17,579, then a question; 17,862 tokens in all.
+
+  Each image's rotation spans two tiles of 16,384 slots, the second image's turns the first image's keys, and the
+  positions reach 17,861.
 
 | Run | First block: never-rotated dims | Rotated dims, worst slot | Block keys, worst block | Keys ratio | Block keys ratio | MTP keys ratio |
 |---|---|---|---|---|---|---|
-| Q4: B | **0** | 7.3e-4 | **9.7e-6** | 1.06 | 1.25 | 1.07 |
-| Q8: B | **0** | 8.6e-4 | **9.7e-6** | 1.11 | 1.25 | 0.99 |
-| Q4: image rows left as `<\|image_pad\|>` | 6.4 | 1.85 | 1.22 | 1.12 | 1.21 | 1.12 |
-| Q4: the past not rotated | 0 | 0.98 | 0.79 | 5.9 | 8.7 | 1.04 |
-| Q4: rows and columns swapped | 0 | 1.95 | 1.55 | 7.7 | 17.2 | 1.02 |
-| Q4: image tokens at plain rows | 0 | 1.92 | 1.59 | 10.3 | 19.2 | 1.08 |
-| Gate (15.1) | 0 | 1e-3 | 1e-6 | ≤ 1.52 | ≤ 1.76 | ≤ 1.31 |
+| Q4 `two_images`: B | **0** | 7.3e-4 | **9.7e-6** | 1.06 | 1.25 | 1.07 |
+| Q8 `two_images`: B | **0** | 8.6e-4 | **9.7e-6** | 1.11 | 1.25 | 0.99 |
+| Q4 `long`: B | **0** | 8.3e-4 | **2.4e-4** | 1.18 | 1.30 | 1.03 |
+| Q8 `long`: B | **0** | 8.2e-4 | **2.4e-4** | 1.16 | 1.27 | 1.03 |
+| Q4 `long`: A in other calls | 0.54 | 7.1e-2 | 2.6e-2 | 1.22 | 1.31 | 1.06 |
+| Q8 `long`: A in other calls | 0.39 | 5.7e-2 | 2.2e-2 | 1.21 | 1.32 | 1.06 |
+| Q4 `long`: image rows left as `<\|image_pad\|>` | 6.8 | 1.03 | 1.02 | 1.21 | 1.31 | 0.99 |
+| Q4 `long`: the past not rotated | 0 | 1.39 | 1.32 | 84 | 135 | 2.8 |
+| Q4 `long`: rows and columns swapped | 0 | 1.97 | 1.70 | 12.6 | 27.9 | 1.00 |
+| Q4 `long`: image tokens at plain rows | 0 | 1.93 | 1.61 | 11.3 | 19.8 | 1.00 |
+| Gate (15.1), `long` | 0 | 1e-3 | 1e-6 | ≤ 1.46 | ≤ 1.57 | ≤ 1.27 |
 
-Q8's controls fail by the same margins (within 10% of Q4's).
+- **Passed:** the never-rotated dimensions, every slot's rotated dimensions (worst 8.6e-4), and the deeper blocks.
+  On `long` the deeper line is met as written, against this run's own "A in other calls" (1.2× of 1.22, 1.31 and
+  1.06 on Q4; 1.21, 1.32 and 1.06 on Q8). On `two_images` that baseline is degenerate: its text before the image is
+  17 tokens, and A in two calls was bit-identical to A. B is within 1.2× of V0's ratios there.
+- **Every control fails,** in the first block (all) and in the deeper ratios (all but the pad rows). Q8's controls
+  fail by the same margins (within 10% of Q4's). The MTP block keys' ratio, not in the table, catches the swapped and
+  plain rows (2.3 to 2.5 against at most 1.03 for B).
+- **Missed: the block keys' line,** 9.7e-6 and 2.4e-4 against 1e-6, on both files.
 
-**The block keys' miss.** V3's runner rotates every cached key by D with the same two rows: back with row 0 and
-forward with row D. A key written at position p then holds the angle fl(p·f) + fl(D·f), where llama.cpp's
-position p + D gives fl((p + D)·f). The two differ by the float32 table's rounding of its angles, up to an ulp of
-the larger. V0's probe rotated back with each slot's own rows (old row p + D, new row p), which undo the forward
-rotation exactly; that is why it measured 1.4e-7 and the gate says 1e-6.
-- **The bound,** from the table itself after the production run: the largest angle, over the slots from the first
-  image on and the 32 pairs, between B's row rotated back and A's row: 1.5e-5 rad. A relative error of a rotated
-  pair is at most its angle error, and the worst block measures 9.7e-6.
-- **Where it falls** (`UD-Q4_K_XL`, run again with the first block split at the first image's call, which starts
-  at slot 17 and writes the key of the block that starts at 16):
-  - the block keys written before that call, rotated forward and back by the same two rows, are within 5.4e-8 (the
-    round trip undoes itself, as V0's 1-round run found: 1.7e-7);
-  - those from the image's block on, written at frame rows and rotated back, are within 9.7e-6;
-  - the half keys: 1.7e-4 before the call, 7.3e-4 from it on.
-  `UD-Q8_K_XL` was not run again with the split.
-- **The half-precision keys** are within the gate (7.3e-4 and 8.6e-4): half's step (4.9e-4) is larger than this
-  rounding.
-- **The table's own rounding grows with position:** an ulp of the angle is about 6e-8 times the position, at the
-  highest frequency. llama.cpp's own table rounds the same way at every position, so this rounding is of the size of
-  the reference's own (inferred from the formula, not measured against llama.cpp's table).
+**Why the block keys miss.** V3's runner turns every cached key by D with the same two rows for every slot: back
+with row 0 and forward with row D. A key written at position p then holds the angle fl(p·f) + fl(D·f), where
+llama.cpp's position p + D gives fl((p + D)·f). The two differ by the float32 table's rounding of its angles,
+which grows with the angle. V0's probe turned its keys back with each slot's own rows (old row p + D, new row p),
+which undo the forward rotation exactly. That is why it measured 1.4e-7 and the gate says 1e-6.
+- **The tool predicts each segment's angle error** from the table's own rows, after B's run. A key is written at its
+  frame position at its call, turned by each later image's saving, and turned back by the total. The worst over the
+  32 pairs, per segment of `long` (Q4; Q8's are the same to two digits):
 
-**The deeper ratios.** This prompt's first stretch of text is 17 tokens, and A run in two calls instead of one was
-bit-identical to A. The ratio of "A in other calls" is then 0/0, and the gate compares with V0's measured ratios
-(15.1): 1.27, 1.47 and 1.09, times 1.2. B is within them on both files. "The past not rotated" passes the MTP keys'
-ratio (1.04): the 17 unrotated slots are 5% of the prompt. Its first block misses by three orders.
+| Segment of `long` | Half keys, worst slot | Block keys, worst block | Predicted angle: keys / block keys |
+|---|---|---|---|
+| Before image 1 (slots 0 to 16,517) | 5.2e-4 | 4.7e-6 | 6.5e-6 / 6.5e-6 |
+| From image 1 | 8.3e-4 | 2.4e-4 | 5.9e-4 / 3.9e-4 |
+| From image 2 | 8.2e-4 | 1.2e-4 | 4.9e-4 / 2.2e-4 |
 
-**A decision for the maintainer:** restate the block keys' line as "within the float32 table's angle bound at the
-prompt's positions" and the deeper lines against V0's ratios, or make the rotation exact (each slot's own rows, as
-V0's probe made them: table slices for text, rows built on the host for image tokens). Asked on 2026-12-11.
+  - Every measured block key is within its predicted angle. A rotated pair's relative error is at most its angle
+    error.
+  - Before image 1, two images turned the keys by 992 and 240, and the check turned them back by 1,232. So the
+    angles are no longer a round trip of the same rows.
+  - On `two_images`, the keys before the image, turned there and back by the same rows, are within 5.4e-8. Those
+    from the image on are within 9.7e-6, against a predicted 1.5e-5.
+  - The half keys stay within 1e-3, since half's step (4.9e-4) is the larger part.
+- **The yardstick, at the same positions:**
+  - our own table's angles differ from float64 (p times the frequency) by up to 9.1e-4 rad;
+  - they differ from llama.cpp's float32 angles by up to 9.8e-4 rad. These are its running product in
+    `ggml_mrope_cache_init` (`ggml-cpu/ops.cpp:6351–6418`, 6503), emulated on the host.
+
+  The frame shift adds at most 5.9e-4 rad, under the table's own difference from llama.cpp's angles. A is itself
+  that far from the reference.
+- **At larger positions** (inferred from the formula, not run):
+  - both grow with the angle, since half an ulp of the largest angle is about 3e-8 times the position: about 0.03 rad
+    at the native context's end;
+  - the half keys' line (8.3e-4 at 17.9k against 1e-3) would be missed from a few tens of thousands of positions on,
+    by the same cause.
+
+**A decision for the maintainer.** Either (1) restate the first block's rotated lines: every slot and block within
+the angle the float32 table's rounding allows at the prompt's positions (the tool's prediction), and that angle
+under the table's own difference from llama.cpp's float32 angles. The never-rotated, deeper and control lines stay as
+written. Or (2) make the rotation exact, with each slot's own rows as V0's probe made them: table slices at an offset
+for text, rows built on the host for image tokens. Then B equals A to rounding at any position, and the gate stays.
+Asked on 2026-12-11.
 
 ### 18.4 Text through the vision runner, and reuse
 
@@ -1471,15 +1502,17 @@ with V3's commits), one server at a time, on one scratch copy of main's saved se
   16 tokens. The third sent none: 95 tokens, as llama.cpp's.
 - **Memory** (`FLOOR_GIB=10`): the lowest free memory with `--mmproj` was 40.2 GiB on `UD-Q4_K_XL` and 26.7 GiB on
   `UD-Q8_K_XL`, against 45.3 and 31.3 GiB for main's single session.
-- **The goldens were not run.** V3 changes no file that the golden tests execute. It adds `ugollm.vision`'s new
-  files, the encoder's factory and grid tables, the registry's counts, `--mmproj` and its dispatch in
-  `server/serve.py`, tests and a tool. The replays above run the one shared change, `server/serve.py`, on all three
-  files.
+- **The goldens were not run.** The golden tests (`tests/test_model.py`, `tests/test_qwen4_gpu.py`) import
+  neither `ugollm.server.serve` nor `ugollm.vision`, the only places V3 changes. Of the GPU tests, only
+  `tests/test_serve_gpu.py` runs the changed `server/serve.py` (it starts `ugollm serve`), and
+  `tests/test_kernels.py` and `tests/test_programs.py` import its unchanged `find_mtp`. They were not run either.
+  The replays above run `server/serve.py`'s `main` on all three files. The vision tests are CPU tests.
 - **The CPU suite:** 437 passed, with ruff, the format check and mypy, before the commits.
 
 ### 18.7 What V3 leaves
 
-- **The block keys' gate** (18.3): the maintainer's decision.
+- **The block keys' gate** (18.3): the maintainer's decision. The half keys' line is inferred to be missed at a few
+  tens of thousands of positions, by the same cause.
 - **For V5:** a request that never starts (refused by a full queue, cancelled or timed out while waiting) leaves its
   pictures' counts in the registry, and their pixels with them. They are to be freed when the engine drops a
   request.
