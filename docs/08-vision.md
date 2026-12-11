@@ -1,8 +1,8 @@
 # Vision: images through the mmproj files
 
-Status: plan, 2026-12-10; all seven decisions of section 13 answered by 2026-12-11. V0 done on 2026-12-11 (section
-15); no serving code is built yet. Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8),
-section 13 the decisions, section 15 the results.
+Status: plan, 2026-12-10; all seven decisions of section 13 answered by 2026-12-11. V0, V1 and V2 done on 2026-12-11
+(sections 15–17); no server takes images yet, and since V2 a server refuses media parts with a 400. Sections 1–7 are
+the analysis, 8–9 the design, section 11 the steps (V0–V8), section 13 the decisions, sections 15–17 the results.
 
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
@@ -283,7 +283,7 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 | Step | Existing files touched | Program keys moved | Models running them |
 |---|---|---|---|
 | V0 | none (tools, `.ref` build) | none | — |
-| V1–V2 | none (`src/ugollm/vision`, tools, tests) | none (the vision set's own key) | — |
+| V1–V2 | none (`src/ugollm/vision`, tools, tests); V2 adds Pillow to `pyproject.toml` and `uv.lock` | none (the vision set's own key) | — |
 | V2, decision 7 | `server/app.py`: media parts refused without a handler | none (`app.py` is not hashed) | all, so the replay proof on the three files |
 | V3–V6 | `server/serve.py`: the argument and one dispatch | none (`serve.py` is not hashed) | all, so the replay proof on the three files |
 | V7 | none | none | — |
@@ -308,15 +308,16 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 
 - **Size:** llama.cpp's `calc_size_preserved_ratio` with rounding half to even, factor 32, and the token bounds of
   decision 3: 64 to 16,384 tokens per image, so up to about 4096×4096 pixels at full detail.
-- **Resize:** Pillow's bicubic, which llama.cpp's resize ports (`mtmd-image.cpp:201`). V2 checks that the pixels
-  agree.
+- **Resize:** Pillow's bicubic, which llama.cpp's resize ports (`mtmd-image.cpp:201`). V2 found the pixels
+  bit-identical on unaligned images; PNG decoding agrees too, JPEG decoding differs by a few levels (17.1).
 - **Patches:** cut into 16×16×3 patches in the merge order of section 3, as a float array of (patches, 768).
 - **Host-side tables:**
   - each patch's 2-D rotary rows, (patches, 72);
   - the bilinear interpolation of the 48×48 position table, (patches, 1,152);
   - the M-RoPE positions of each image token.
 
-  All depend only on the grid, and are cached by grid.
+  All depend only on the grid, and are cached by grid. V1 built the first two (`ugollm.vision.grid`), and V2
+  measured them as most of the host's time per image (17.5). The M-RoPE positions and the cache come with V3.
 
 ### 9.3 The encoder in tinygrad
 
@@ -450,13 +451,15 @@ MTP. At 100,000 cached tokens that is about 0.6 GB read and written (inferred: a
 ### 9.6 Prompt reuse, identity and caching
 
 - **Identity ids for matching.** The engine and `common_prefix` see one id per image, repeated for its n tokens:
-  the vocabulary size plus a serial from a registry of images by content hash.
+  2^24 plus a serial from a registry of images by content hash (built in V2 as `ugollm.vision.request`, 17.2;
+  the plan had the vocabulary size as the base).
   - So two different images never match, and the same image in the next turn does.
   - The vision runner turns the ids back into 248056 for the session, and finds the image (its embeddings and
     grid) in the registry.
   - No shared engine file changes.
-  - V2 lists every place prompt ids reach (sampling penalties, logging, metrics), and checks that none indexes
-    the vocabulary with them. Identity ids reach the engine with V3's first image request.
+  - Section 17.3 lists every place prompt ids reach (V2). Those that read the vocabulary are all below the
+    runner's calls into the session, where the mapping to 248056 is mandatory. Identity ids reach the engine with
+    V3's first image request.
 - **Prefill slices.** The engine hands prompts out in slices (`prefill_slice`). The vision runner splits them at
   image boundaries and at the block rule of 9.5. If the runner's contract cannot take fewer tokens than it was
   handed, that is resolved in V5 (section 14).
@@ -474,7 +477,9 @@ MTP. At 100,000 cached tokens that is about 0.6 GB read and written (inferred: a
 - **Errors:** each of these returns a 400 that says what is wrong:
   - an image that cannot be decoded;
   - an `image_url` that is not a `data:` URL, an `http(s)` link included;
-  - an image in a system message (Flash-Next's template refuses it; Qwen4's is made to match);
+  - an image in a system message (Flash-Next's template refuses it; Qwen4's is made to match). As built in V2,
+    images are taken from user messages only, so an image in a system, assistant or tool message is a 400;
+  - an image whose sides differ by more than 200 times (17.1);
   - a count of placeholders that does not match the images;
   - an image whose scratch does not fit.
 
@@ -549,9 +554,9 @@ backed for the image (9.3).
 
 | Step | Work | Done when |
 |---|---|---|
-| V0. Reference and probes | No serving code. (1) **Reference capture:** llama-server (CPU) with `--mmproj`, `--image-min-tokens 64` and `--image-max-tokens 16384` on each of the three files. Top-8 log-probabilities and a 16-token greedy continuation, for 7 image prompts: synthetic aligned PNGs at 64, 256, 1,024 and 4,096 tokens (the last spans three prefill calls; section 7 says how its size is chosen on Flash-Next), one 4:3 image, one aligned crop of a real screenshot, and one prompt with two images. Each reference's image token count is asserted against the expected grid. CPU time per image recorded. Stored as golden records under `tests/golden/vision/`. (2) **Encoder stages:** build `llama-mtmd-debug` in a separate build directory of `.ref` (the reference `llama-server` build is not reconfigured) and dump one image's stages. (3) **The frame-shift probe** of 9.5 (runs A and B, and 1, 8 and 64 rounds), on Qwen4 `UD-Q4_K_XL` and Flash-Next `UD-Q4_K_XL`, alone and with `--sessions 2 --batch-verify` and a second session decoding between B's shifted calls. (4) Confirm on Flash-Next that its table is a buffer the loaded programs read, as on Qwen4. (5) Read the original model's preprocessor configuration to confirm the bounds of decision 3 (64 to 16,384); a difference goes to the maintainer. | References stored for the three files. The probe's B equals A within a gate set from A's run-to-run spread, on both models, alone and in sessions, and the second session's request lines are unchanged. The rounding after 64 rounds is stated. Or the probe shows what else holds positions, and section 9.5 is revised before V1. |
+| V0. Reference and probes (done, section 15) | No serving code. (1) **Reference capture:** llama-server (CPU) with `--mmproj`, `--image-min-tokens 64` and `--image-max-tokens 16384` on each of the three files. Top-8 log-probabilities and a 16-token greedy continuation, for 7 image prompts: synthetic aligned PNGs at 64, 256, 1,024 and 4,096 tokens (the last spans three prefill calls; section 7 says how its size is chosen on Flash-Next), one 4:3 image, one aligned crop of a real screenshot, and one prompt with two images. Each reference's image token count is asserted against the expected grid. CPU time per image recorded. Stored as golden records under `tests/golden/vision/`. (2) **Encoder stages:** build `llama-mtmd-debug` in a separate build directory of `.ref` (the reference `llama-server` build is not reconfigured) and dump one image's stages. (3) **The frame-shift probe** of 9.5 (runs A and B, and 1, 8 and 64 rounds), on Qwen4 `UD-Q4_K_XL` and Flash-Next `UD-Q4_K_XL`, alone and with `--sessions 2 --batch-verify` and a second session decoding between B's shifted calls. (4) Confirm on Flash-Next that its table is a buffer the loaded programs read, as on Qwen4. (5) Read the original model's preprocessor configuration to confirm the bounds of decision 3 (64 to 16,384); a difference goes to the maintainer. | References stored for the three files. The probe's B equals A within a gate set from A's run-to-run spread, on both models, alone and in sessions, and the second session's request lines are unchanged. The rounding after 64 rounds is stated. Or the probe shows what else holds positions, and section 9.5 is revised before V1. |
 | V1. Encoder (done, section 16) | `ugollm.vision`: GGUF loading, the encoder in static blocks at symbolic offsets (9.3), attention in query tiles, its programs (saved from V3). `tools/vision_reference.py` (numpy float64). Encode times at 256, 1,024, 4,096 and 16,384 tokens. | Every stage within a gate set from its measured error against float64. The reference itself agrees with llama.cpp's stage dumps. Times and memory per size in section 10, replacing the estimates. |
-| V2. Preprocessing and requests | Decoding, sizing, resize, patches, host tables. Image parts in messages, expansion of `<|image_pad|>`, identity ids, and the list of every place prompt ids reach (9.6). In a commit of its own, the 400 for media parts without `--mmproj` (decision 7, section 8). CPU tests. | Pixel-for-pixel agreement with llama.cpp's resize on unaligned images (or the gap measured and stated). No place indexes the vocabulary with a prompt id, or each one that does is handled. CPU suite green. Without `--mmproj`, an image, video or audio part gets a 400 and text requests are unchanged: the replay on the three files is IDENTICAL to main's. |
+| V2. Preprocessing and requests (done, section 17) | Decoding, sizing, resize, patches, host tables. Image parts in messages, expansion of `<|image_pad|>`, identity ids, and the list of every place prompt ids reach (9.6). In a commit of its own, the 400 for media parts without `--mmproj` (decision 7, section 8). CPU tests. | Pixel-for-pixel agreement with llama.cpp's resize on unaligned images (or the gap measured and stated). No place indexes the vocabulary with a prompt id, or each one that does is handled. CPU suite green. Without `--mmproj`, an image, video or audio part gets a 400 and text requests are unchanged: the replay on the three files is IDENTICAL to main's. |
 | V3. Qwen4, one session | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do), the image that spans three prefill calls included. Proof of section 8 on the three files. Build time and disk of the vision set stated. |
 | V4. Flash-Next, one session | The same for Flash-Next `UD-Q4_K_XL`, copied, not shared, where it differs. | As V3, on Flash-Next, with its largest multi-call reference (section 7). |
 | V5. Sessions | The vision runner on `--sessions N --batch-verify` for both models. Admission counts image tokens. | An image request beside text requests: the text requests' lines equal those of the same run without the image request, as far as the decision of 2026-12-07 (docs/07, 8) allows. The image request's output equals V3's and V4's alone within the gate. First start at the production session counts under `FLOOR_GIB`. |
@@ -973,3 +978,265 @@ and the largest difference over the stage's RMS. Images: the V0 test images, `ra
 - **The state's memory** comes from regions outside the session pool's budget. V5 counts it in admission.
 - **Not compared apart:** the post LayerNorm (gated with the merger, as the head) and Flash-Next's largest image
   (above).
+
+## 17. V2 results (2026-12-11)
+
+V2 passed, with one replay that needed repeating and one existing open item (17.6):
+- **Images are prepared as llama.cpp prepares them** (17.1).
+  - Sizes agree on all 12,469 source sizes compared.
+  - Resizing unaligned images gives the same pixels and the same float32 encoder input, bit for bit.
+  - Every PNG colour type decodes to llama.cpp's pixels. JPEG does not: Pillow's decoder and llama.cpp's stb_image
+    differ by up to 3 levels, and by 13 on 4:2:2 chroma.
+- **Requests** (17.2): image parts are taken from user messages, and each template placeholder becomes the image's
+  tokens, all one identity id. `<|image_pad|>` written in a message's text stays one plain token, as on a server
+  without `--mmproj`.
+- **Every place prompt ids reach is listed** (17.3).
+  - Those that read the vocabulary all sit below the runner's calls into the session, where V3's vision runner must
+    turn identity ids back into 248056.
+  - The sampler already skips ids outside the vocabulary, and no place turns prompt ids back into text.
+  - With the handler, a raw `/v1/completions` prompt cannot send identity ids.
+- **Without `--mmproj`, media parts get a 400** (17.4), in a commit of its own.
+  - The replay is IDENTICAL to main's on Qwen4 `UD-Q4_K_XL` and `UD-Q8_K_XL`.
+  - On Flash-Next `UD-Q4_K_XL`, one of the change's two starts differed from request 1 on. Main's two starts and
+    the change's other start were identical, so the cause is taken to be the variation between starts that
+    HANDOFF.md records (inferred).
+  - The one GPU test that goes through `app.py` passes.
+- **Host time per image** (17.5) is about 1 s at the largest size, under 1% of its encode, and 16 to 77 ms up to
+  about 1,000 tokens. Two thirds of it is the grid tables, which V3 caches by grid.
+- **Pillow 13.0.0** is the one new dependency, the only change to `uv.lock`. Only `ugollm.vision` imports it, and
+  only when it decodes or resizes an image.
+
+### 17.1 Preparation against llama.cpp's own code
+
+- **The tool:** `tools/vision_pixels.py capture`, run through the guard on 2026-12-11.
+  - It builds `tools/vision_pixels.cpp` against the static libraries of the reference's `build-mtmd` directory
+    (v1.1.1, 1579b02), into `.cache/vision-pixels`. The reference tree is not touched.
+  - That program decodes with llama.cpp's stb_image, called as `mtmd_helper_bitmap_init_from_buf` calls it, and
+    prepares with `mtmd_image_preprocessor_qwen3vl`, the class `mtmd.cpp` makes for `qwen3vl_merger`.
+  - Its settings are set by hand, copied from `mtmd-model.cpp`'s QWEN3VL case: 16-pixel patches merged 2×2,
+    bicubic, no padding, half-to-even rounding, mean and std 0.5, and the bounds of decision 3.
+  - The results are stored in `tests/golden/vision/pixels/`, so `tests/test_vision_image.py` checks them on the
+    CPU without `.ref`.
+- **Sizes:** 13,000 source sizes went through llama.cpp's `target_size` and ugollm's `target_size` (llama.cpp's
+  `calc_size_preserved_ratio`, ported in float32). They cover:
+  - every size from 1×1 to 96×96 (tiny images, upscaling, the ties at 16, 48 and 80 pixels);
+  - every side that ends in a .5 tie up to 9,600 pixels;
+  - both pixel bounds (64 and 16,384 tokens);
+  - extreme aspect ratios and 3,000 random sizes.
+
+  All 12,469 whose sides differ at most 200 times give the same size. The other 531 are refused (below).
+- **Resize:** 12 synthetic images (gradients, block edges, hashed noise), each fed to both sides as the same RGB
+  pixels. The resized pixels and the float32 input are identical in every case:
+
+  | Source | Resized | What it tests |
+  |---|---|---|
+  | 300×200, 17×17 | 320×224, 256×256 | upscaled to the 64-token floor |
+  | 37×1000, 100×5000, 5000×100 | 64×1344, 96×4992, 4992×96 | thin images, one side far from the grid |
+  | 1000×750, 1023×767, 2000×1999 | 992×736, 1024×768, 1984×1984 | rounded down and up |
+  | 1920×1080 | 1920×1088 | one side changed |
+  | 1024×1024 | 1024×1024 | unchanged (a copy on both sides) |
+  | 4100×4100, 6000×4000 | 4096×4096, 4992×3328 | scaled down to the 16,384-token cap |
+
+- **Decoding:** files written by Pillow (and one 16-bit RGB PNG by the tool), 333×250, decoded by stb_image and by
+  Pillow:
+
+  | File | Pixels | Differing values | Largest difference |
+  |---|---|---|---|
+  | PNG: RGB, RGBA, gray, gray + alpha, palette, palette with transparency, 1-bit, 16-bit gray, 16-bit RGB | identical | 0 | 0 |
+  | JPEG 4:4:4 | differ | 1.9% | 3 |
+  | JPEG 4:2:0, progressive 4:2:0 | differ | 3.7% | 3 |
+  | JPEG 4:2:2 | differ | 11.6% | 13 |
+  | JPEG gray | differ | 0.8% | 1 |
+  | JPEG CMYK | differ | 0.8% | 1 |
+
+  - Alpha is dropped without compositing and 16-bit samples keep their high byte, on both sides.
+  - Neither side applies EXIF orientation. That is read from the code: stb_image has no EXIF support, and
+    `ugollm.vision.image` does not call `ImageOps.exif_transpose`. No test file carries an orientation tag.
+  - The JPEG gap is between decoders: Pillow's libjpeg-turbo against stb_image. Matching stb would mean decoding
+    with stb in ugollm. A JPEG's pixels then differ by a few levels from what llama.cpp feeds the encoder; the gap
+    is stated here, not removed. V3's references are PNGs, so they are not affected.
+- **Aspect ratio:** an image whose sides differ by more than 200 times is refused with a 400, as the model's own
+  processor refuses it (`smart_resize` in Qwen2-VL's image processor, which Qwen3-VL's uses).
+  - llama.cpp has no such check: of the 531 such sizes in the sweep, it gives 1,000,000×10 and 10×1,000,000 a
+    1,295,264×32 image, 40,477 tokens, past the 16,384-token cap of decision 3.
+  - Within the ratio, no size in the sweep left the bounds. `prepare` also checks the bounds after sizing.
+- **Decompression bombs:** Pillow refuses an image of more than 178,956,970 pixels, its own default; that error is a
+  400.
+
+### 17.2 Requests (`ugollm.vision.request`)
+
+- **The parts:** images are taken from user messages only, as OpenAI's API has them:
+  - `image_url` parts, whose `image_url` is `{"url": ...}` or the URL itself, or `image` parts holding the URL;
+  - a video or audio part is a 400 that says the server takes still images only (decision 5);
+  - so is an image in a system, assistant or tool message.
+
+  The order of the user messages is the order both templates render them in, so the k-th image is the k-th
+  placeholder. Qwen4's encoder reorders tool results only.
+- **The placeholders:** both templates render an image part as `<|vision_start|><|image_pad|><|vision_end|>`.
+  - On Flash-Next the whole rendered text is tokenized, so `<|image_pad|>` written in any text of the request
+    (a message, a tool's description) becomes token 248056 too. A coding agent working on ugollm sends exactly
+    that.
+  - Such a token stays one token, as on a server without `--mmproj`. Only the template's own placeholders are
+    expanded.
+  - To tell them apart, the request is rendered a second time with that text respelled at the same length
+    (`<|image_pa_|>`), in its messages and its tools. The template's placeholders keep their offsets, and only they
+    remain in the second render.
+  - The second render runs only when the rendered text holds more `<|image_pad|>` than the request has images.
+  - Qwen4's encoder never makes the token from message text; the same rule holds for it.
+  - A count that still does not match is a 400. Flash-Next's template, for instance, takes a bare string item that
+    contains "image" for an image (`'image' in item`).
+- **Identity ids:**
+  - Each placeholder becomes the image's n tokens, all one id: 2^24 plus a serial that the registry gives the
+    image's content, the sha256 of its resized pixels and size.
+  - The same pixels always get the same id. Different pixels never share one, and a serial is never given twice.
+  - The ids are far above both vocabularies: 248,320 tokens, and 248,320 rows of embedding and output on all three
+    files (17.3).
+  - The registry keeps each prepared picture for the vision runner until it releases it (V3).
+- **The handler:** `Images`, the `MediaHandler` that `--mmproj` gives the server from V3 on.
+  - A request without images takes exactly the path it takes without `--mmproj`: one render, one encode.
+  - Decoding and resizing run off the event loop (`asyncio.to_thread`).
+  - `tests/test_vision_request.py` runs it with Flash-Next's own template (stored, from the `UD-Q4_K_XL` GGUF) and
+    Qwen4's encoder, both directly and through the HTTP server.
+  - A text request that spells `<|image_pad|>` reaches the engine with the same ids with and without the handler.
+
+### 17.3 Where prompt ids reach
+
+Traced from `EngineRequest.prompt` through:
+- the single-session engine (`engine/core.py`);
+- the sessions engines (`sessions/engine.py` and the batched engines);
+- their runners: `runner/upstream.py`, which `sessions/flash.py` and `sessions/qwen4.py` subclass;
+- the batched steps (`flash_batch.py`, `flash_verify*.py`, `qwen4_batch*.py`, `qwen4_verify*.py`);
+- the model code.
+
+Qwen4's session (`qwen4/tg/session.py`) subclasses `UpstreamSession` and drafts with `tg/mtp.py`'s block, so the
+session rows hold for all three files.
+
+| Place | What it does with the ids | Reads the vocabulary? | With identity ids |
+|---|---|---|---|
+| `server/app.py`: `limits`, `usage` | counts them | no | image tokens count toward the context and the usage, as llama.cpp counts them |
+| engines: slices, admission, `_choose` | slices, lengths, the longest common prefix | no | a different image breaks the prefix (the intent) |
+| `engine/sampling.py`: `Sampler.seen` | the repetition penalty indexes the logits with the prompt's ids | only ids in [0, logits width) | skipped. At 248056 they would penalise generating `<|image_pad|>` itself |
+| `runner/upstream.py`: `begin`, `feed`, `_owned`, `common_prefix` | compares them with the held tokens and the cache's owners | no | as above |
+| `runner/checkpoints.py` | stores prompt prefixes and compares them | no | as above |
+| `frontend/output.py`, `StepRecord`, the cycle trace | text from generated tokens only; counts | no | never see prompt ids |
+| session: `step`, `prefill` | the token embedding on the GPU (`tg/embedding.py`, `lookup`) | **yes** | the vision runner maps them to 248056 (V3) |
+| session: n-gram rows (`_history`, `tl_ngram.row_ids`) | hashes the ids before each position into table rows | **yes**, by hash | the same; llama.cpp hashes 248056 there |
+| batched cycles: `flash_verify_step.py`, `qwen4_verify_step.py` | read the session's `_history` for the n-gram rows of their drafts | **yes**, by hash | the same: the session fills `_history` from what it is fed |
+| session: `following`, MTP drafts (`tg/mtp.py`) | the next prompt token's embedding for the MTP block's KV | **yes** | the same: the token after a call can be an image's first |
+| session: `load_state(..., history)` | a checkpoint's ids become the n-gram history and the copy history (`_text`) | **yes** (both above) | the same |
+| session: copied drafts (`_text`) | proposes earlier ids as drafts | through the embedding | the same |
+| batched steps' own embedding (`flash_batch.py`, `qwen4_batch.py`, the verify files) | embeds decode tokens and drafts | **yes** | never prompt ids: sampled and drafted tokens only |
+| DFlash2 drafter (`tg/dflash.py`) | embeds the ids | **yes** | `--mmproj` is to refuse `--draft-model` (9.4, built in V3) |
+| `/v1/completions` token lists | the client's ids go to the engine as they are | through all of the above | `Images.check` refuses ids from 2^24 up |
+
+- **What V3 must do:**
+  - The vision runner keeps identity ids wherever ids are compared (`begin`, `feed`, the checkpoints).
+  - It maps them to 248056 in every call into the session: the tokens of `step` and `prefill`, `following`, and
+    `load_state`'s history.
+  - It asserts that no id from 2^24 up reaches the session. This is mandatory, not a safeguard: what the embedding
+    reads for such an id is unknown (below).
+- **Ids outside the vocabulary today:** a raw `/v1/completions` prompt can already send them, on every server.
+  - `app.py` takes the list as `int(t)`, with no bound; negative ids pass too.
+  - What the embedding then reads is unknown. tinygrad's lookup (`_embedding_fwd`) is written as a masked sum, which
+    would give a zero row. But tinygrad's scheduler turns it into a gather for one token (`tg/mtp.py`), and whether
+    that gather keeps the bound was neither checked nor run.
+  - The n-gram hash stays within its table (a modulo), and the sampler skips the id.
+  - This was there before V2, and V2 does not change it without `--mmproj`. It is an open item for the maintainer
+    (17.6).
+- **The tables, read from the files' headers:** all three have 248,320 rows of token embedding and of output.
+  - Flash-Next `UD-Q4_K_XL` and Qwen4 `UD-Q8_K_XL` hold both as Q8_0.
+  - Qwen4 `UD-Q4_K_XL` holds its embedding as IQ4_NL and its output as Q6_K. IQ4_NL is a codebook type, so
+    `tg/embedding.py` reads that table's packed rows through the same lookup, then decodes them.
+
+### 17.4 The 400 without `--mmproj` (decision 7)
+
+- **The change** (`server/app.py`, its own commit), additive:
+  - `create_app` takes a `media` handler, None by default. No existing call changes.
+  - Without a handler, `/v1/chat/completions` refuses any media part in any role before rendering, with a 400 that
+    says the server was started without `--mmproj`.
+  - A part is media if its `type` says so (Qwen4's encoder goes by it) or if it holds an `image`, `image_url`,
+    `video`, `video_url`, `audio`, `audio_url` or `input_audio` key (Flash-Next's template goes by keys).
+  - With a handler, the handler builds the prompt (`MediaHandler.prompt`), and `/v1/completions` asks it about raw
+    token lists (`MediaHandler.check`). V3 does not need to change `app.py` again.
+  - `app.py` imports nothing of `ugollm.vision`, and is not hashed: no program key moves.
+  - **Unchanged:** a content item that is a bare string, not a part, is not looked at. Flash-Next's template
+    renders such an item as an image placeholder if it contains "image", without `--mmproj` as before V2. With the
+    handler it is a 400 (17.2).
+- **Who runs it:** every server, so every model: `server/serve.py`, `qwen4/serve.py`, `sessions/serve.py` and the
+  sessions servers (`flash_serve.py`, `flash_verify_serve.py`, `qwen4_verify_serve.py`, `qwen4_batch_serve.py`).
+- **GPU tests:** `tests/test_serve_gpu.py` is the one GPU test that goes through `app.py`: the OpenAI SDK checks
+  against `ugollm serve` on the dev model, through a start that builds programs and one that loads them. It
+  passed on 2026-12-11 with the three commits (58.7 s through the guard). The golden records drive the model, not the server, so they were not run.
+- **The proof** (HANDOFF.md, 3.3), run on 2026-12-11.
+  - Main (10257b5) and the change were each served from their own tree, one after the other, with the
+    maintainer's production flags.
+  - Each server loaded the same scratch copy of the saved sets, batched sets included. Nothing was built.
+  - Each got `tools/agent_bench.py`'s 8 greedy steps, prompts of 4k to 23k tokens.
+  - On the change's servers the replay ran first, then an image part and an audio part, each answered with the
+    400.
+
+  | File | Flags | Request lines | Per-request median prefill, main / change | Decode, main / change |
+  |---|---|---|---|---|
+  | Qwen4 `UD-Q4_K_XL` | `--sessions 8 --batch-verify` | **IDENTICAL**, 8 of 8 | 2,088 / 2,202 tok/s | 77.5 / 83.0 tok/s |
+  | Qwen4 `UD-Q8_K_XL` | `--sessions 8 --batch-verify` | **IDENTICAL**, 8 of 8 | 1,892 / 1,893 tok/s | 55.2 / 55.2 tok/s |
+  | Flash-Next `UD-Q4_K_XL` | `--draft-temperature 1 --sessions 4 --batch-verify` | the change's first start **differed** from request 1 on; its second start was **IDENTICAL**, 8 of 8, to both of main's | 1,131 and 1,100 / 1,112 and 1,114 tok/s | 57.1 and 56.8 / 57.3 and 56.9 tok/s |
+
+  - **Flash-Next took four starts.**
+    - The change's first start differed from main's from request 1 on. Request 1 had the same prompt and the same
+      cached tokens; only its decode differed (drafts accepted, copied blocks), and with it the reply and every
+      later prompt.
+    - As HANDOFF.md says, main was replayed twice, and its two starts were identical.
+    - The change was then replayed again, and that start was identical to both of main's.
+    - So the change's code gave two different results from two starts (measured).
+    - That this is the variation between starts that HANDOFF.md records, not the change, is inferred. The change
+      builds the same prompt ids for text requests and takes no part in decoding.
+    - Earlier cases on Flash-Next:
+      - docs/04 records about 3 in 45 replays, parting late in long replies;
+      - docs/07 records `UD-IQ4_XS` main's first start differing in its last request.
+    - This one parted in request 1, in a 400-token reply. It is the first case recorded with
+      `--sessions 4 --batch-verify`.
+  - **Rates** vary between starts and prove nothing. They are given as the per-request medians of the server logs.
+  - **Memory on Flash-Next:** its first start under the guard's default floor (8 GiB) was stopped by the watchdog
+    at 7.5 GiB available. HANDOFF.md asks for `FLOOR_GIB=5` on this file with `--batch-verify`, and the later starts
+    used it. Their lowest available memory was 7.2 to 7.5 GiB.
+
+### 17.5 Host time per image
+
+The host's share of an image request before the encoder: the data URL, decoding, sizing and resize (with the
+content digest), normalisation, and the encoder's grid tables. The tables are the patches in merge order, the
+rotary rows and the interpolated position table, with the code V1 built and checked (`ugollm.vision.grid`).
+
+Measured on 2026-12-11 through the guard, with the GPU idle. Unaligned photo-like images (side + 37 by side + 29)
+were resized down to the grid. Times are in ms, the median of 3:
+
+| Tokens | Format | Bytes | URL | Decode | Resize | Normalise | Tables | Total | Encode (section 10) |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 289 | PNG / JPEG | 572k / 98k | 0.6 / 0.1 | 3.4 / 1.3 | 3.2 | 0.4 | 11–12 | 20 / 16 | about 0.1 s at 256 |
+| 1,089 | PNG / JPEG | 2.1M / 0.36M | 2.1 / 0.4 | 11.0 / 4.0 | 11.6 | 1.4 | 51 | 77 / 68 | 0.62 s at 1,024 |
+| 4,225 | PNG / JPEG | 7.6M / 1.4M | 7.5 / 1.3 | 37.5 / 15.2 | 44.8 | 8.9 | 171 | 270 / 242 | 7.65 s at 4,096 |
+| 16,256 | PNG / JPEG | 28M / 5.3M | 27 / 4.6 | 139 / 59 | 180 | 32 | 625 | 1,002 / 903 | 109 s at 16,384 |
+
+- **The tables are most of it:** 60 to 75% of the host time at every size. They depend only on the grid, so V3
+  builds the plan's cache by grid (9.2). A coding agent's screenshots repeat their grid.
+- **Against the encode,** the host adds about 15–20% for the smallest images, 11–12% at about 1,000 tokens, 3–4%
+  at about 4,000, and under 1% at the largest.
+- **Under GPU load** the CPU clock falls to about a third after a few seconds. So these times may triple while the
+  GPU serves other sessions (inferred from earlier measurements of host work, not measured here).
+- Decoding and resizing run off the event loop; V3 decides where the tables are built.
+
+### 17.6 What V2 leaves
+
+- **An existing open item, for the maintainer:** `/v1/completions` passes token ids to the model without bounding
+  them by the vocabulary (17.3), on every server, since before V2. Not changed unasked.
+- **For V3:**
+  - the mapping of identity ids to 248056 in every call into the session, and the assertion (17.3);
+  - the cache of grid tables (17.5);
+  - the M-RoPE positions of image tokens (9.2), which belong to the frame shift's runner;
+  - releasing pictures from the registry;
+  - refusing `--draft-model` with `--mmproj` (9.4).
+- **For V5:** the host memory of an image is not measured.
+  - A decoded image at Pillow's limit is about 0.5 GiB, before its resized and float32 copies. The largest resized
+    image's float32 copy is 192 MiB.
+  - Flash-Next `UD-Q4_K_XL` serves with about 7 GiB free at `--sessions 4 --batch-verify`, so admission must count
+    it.
+- **The JPEG gap** stays (17.1).
