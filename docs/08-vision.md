@@ -2205,14 +2205,16 @@ The edit is also compared, down to the cached state, with what a rotation there 
 
 ### 21.3 The resume check's results
 
-`tools/vision_check.py` on the committed code (153e6a0), at the production flags (`--sessions 8` on Qwen4,
-`--sessions 4` on Flash-Next, on a session other than the first) and with one session, on the three files. The two
-runners gave the same numbers to the last digit printed; the tables are the production flags'. The checks of V3 to
+`tools/vision_check.py resume` on the three files, at the production flags (`--sessions 8` on Qwen4, `--sessions 4`
+on Flash-Next, on a session other than the first; ff19f2b) and with one session (153e6a0). The two runners gave the
+same numbers to the last digit printed; the tables are the production flags'. The checks of V3 to
 V5 (`refs`, `state`, `bitwise`, `reuse`) ran with V6's runners on 7982ab5 (production flags) and ff19f2b (one
 session) and gave V5's numbers: the references 111/112, 110/112, 112/112, the state gate met with every control
 failing, text bit for bit. Of the commits after them, ff19f2b changes only the resume check, and 153e6a0 brings a
 picture again to a prompt where neither the registry nor the runner keeps it: a case those checks never met (an
-image call without its picture raises, and they passed), so they were not run again.
+image call without its picture raises, and they passed), so they were not run again. Not run with V6's runners:
+the state check's long layout (its B above is `two_images`') and `beside` (20.2); V6 changes neither the image call
+nor the text call.
 
 **A. The reference prompts, resumed:** same top token as llama.cpp at how many of 112 positions, the mean
 log-probability difference, and the largest KL to the cold run's logits after the prompt. The gate is 103 of 112
@@ -2237,6 +2239,10 @@ every file.
 - **At the stretch end** (a second turn) and **inside an image:** the logits equal the cold run's bit for bit at
   the stretch end on every prompt, and within KL 4.4e-5 from inside an image (whose calls differ from the cold
   run's). Nothing rotates: the load lists the images before the checkpoint and the keys are already at their total.
+- **"In the 3 tokens after it"** (the row): the stretch-end variant resumes 0 to 3 tokens after the last image
+  token (0, 2 and 3 on Flash-Next's prompts, 0, 1 and 3 on Qwen4's). No checkpoint can lie strictly inside a
+  stretch's tail, in a server or in the tool: an image call always runs to its stretch's end, so a checkpoint taken
+  in the tail is taken there. The pre-flight still starts over rather than jump into one (21.1).
 - **An edit before the images** and **another image of the same size** rotate the keys before the checkpoint back
   at the load, then forward as the images join again. The two give the same logits: the earlier requests' images
   have the same savings, so the keys before the checkpoint are the same. The other image is never reused: the
