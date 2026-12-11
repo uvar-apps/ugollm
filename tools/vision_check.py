@@ -269,7 +269,9 @@ def main() -> int:
             out["first block keys other max|d|"] = float(np.max(np.abs(ba[:, rope:] - bb[:, rope:])))
             out["first block keys rotated worst block"] = worst(ba[:, :rope], bb[:, :rope], (0, 1))
         if first:  # the prefix's keys were rotated forward and back by the same rows: inverted exactly
-            fb = -(-first // v_frame.BLOCK)  # the blocks that start before the first image
+            # the blocks whose keys were written before the first image's call; the call writes the key of the block
+            # it starts in, at that block's frame row
+            fb = first // v_frame.BLOCK
             parts = {
                 "before the first image": (slice(0, first), slice(0, fb)),
                 "from it on": (slice(first, None), slice(fb, None)),
@@ -433,6 +435,7 @@ def main() -> int:
                 print(
                     f"{control or 'B'}: {json.dumps(got)} -> {'PASS' if got['passed'] else 'FAIL'} (expected {expect})"
                 )
+            out["first image slot"] = first_image
             results["state"] = out
         elif check == "bitwise":
             ids = tokenizer.encode((REPO / "AGENTS.md").read_text())[:1000]
