@@ -12,6 +12,9 @@ Prints each request, then per size the image's tokens (the prompt's tokens less 
 image), the median, lowest and highest time to first token, and the totals: the per-request median beside the
 token-weighted total (AGENTS.md, rule 7). `--json` keeps every request. The same command against another server
 (Gufo, llama-server) times the same images; compare only where the prompts' token counts agree.
+
+`--text 1000,2040` is the control: no images, the question after an excerpt of the same sources as plain text, about
+that many tokens each (scaled from one unmeasured request's tokens per character), timed the same way.
 """
 
 from __future__ import annotations
@@ -77,6 +80,7 @@ def main() -> int:
     ap.add_argument("--max-tokens", type=int, default=1)
     ap.add_argument("--seed", type=int, default=0, help="chooses the excerpts")
     ap.add_argument("--json", default=None, help="write every request's numbers here")
+    ap.add_argument("--text", default=None, help="the control: text excerpts of about these tokens, no images")
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
 
@@ -87,8 +91,15 @@ def main() -> int:
     sizes = [tuple(int(v) for v in s.lower().split("x")) for s in args.sizes.split(",")]
     lines, rng = source_lines(), random.Random(args.seed)
 
-    def request(png: bytes | None) -> dict[str, Any]:
-        content: list[dict[str, Any]] = [{"type": "text", "text": QUESTION}]
+    def excerpt(chars: int) -> str:
+        start, out, n = rng.randrange(len(lines)), [], 0
+        while n < chars:
+            out.append(lines[(start + len(out)) % len(lines)])
+            n += len(out[-1]) + 1
+        return "\n".join(out)[:chars]
+
+    def request(png: bytes | None, prefix: str = "") -> dict[str, Any]:
+        content: list[dict[str, Any]] = [{"type": "text", "text": prefix + QUESTION}]
         if png is not None:
             url = "data:image/png;base64," + base64.b64encode(png).decode()
             content.insert(0, {"type": "image_url", "image_url": {"url": url}})
@@ -125,14 +136,28 @@ def main() -> int:
         }
 
     plain = request(None)["prompt"]  # the question's tokens without an image
-    w0, h0 = min(sizes, key=lambda s: s[0] * s[1])
-    request(screenshot(w0, h0, lines, rng))  # not measured: the first request after a start
-    print(f"{model}: {len(sizes)} sizes x {args.repeats}, max_tokens {args.max_tokens}; the question alone is {plain}")
+    labels = [f"{w}x{h}" for w, h in sizes]
+    if args.text:
+        targets = [int(t) for t in args.text.split(",")]
+        labels = [f"text {t}" for t in targets]
+        probe = excerpt(4000)
+        per_char = (request(None, probe + "\n\n")["prompt"] - plain) / len(probe)  # also the unmeasured request
+    else:
+        w0, h0 = min(sizes, key=lambda s: s[0] * s[1])
+        request(screenshot(w0, h0, lines, rng))  # not measured: the first request after a start
+
+    def one(label: str) -> dict[str, Any]:
+        if label.startswith("text "):
+            return request(None, excerpt(round(int(label[5:]) / per_char)) + "\n\n")
+        w, h = (int(v) for v in label.split("x"))
+        return request(screenshot(w, h, lines, rng))
+
+    print(f"{model}: {len(labels)} sizes x {args.repeats}, max_tokens {args.max_tokens}; the question alone is {plain}")
     print(" round       size  image tokens  cached  ttft s  reply")
     rows: list[dict[str, Any]] = []
     for r in range(args.repeats):
-        for w, h in sizes:
-            row = request(screenshot(w, h, lines, rng)) | {"round": r, "size": f"{w}x{h}"}
+        for label in labels:
+            row = one(label) | {"round": r, "size": label}
             row["image_tokens"] = row["prompt"] - plain
             rows.append(row)
             print(
@@ -141,16 +166,15 @@ def main() -> int:
             )
     print("\n     size  image tokens  median ttft s   lowest  highest  image tok/s (median)")
     summary = {}
-    for w, h in sizes:
-        mine = [x for x in rows if x["size"] == f"{w}x{h}"]
+    for label in labels:
+        mine = [x for x in rows if x["size"] == label]
         times = [x["ttft"] for x in mine]
         tokens = sorted({x["image_tokens"] for x in mine})
         median = statistics.median(times)
-        summary[f"{w}x{h}"] = {"image_tokens": tokens, "median": median, "lowest": min(times), "highest": max(times)}
+        summary[label] = {"image_tokens": tokens, "median": median, "lowest": min(times), "highest": max(times)}
         shown = ",".join(str(t) for t in tokens)
-        print(
-            f"{w}x{h:<5}  {shown:>12}  {median:13.2f}  {min(times):7.2f}  {max(times):7.2f}  {tokens[0] / median:12.0f}"
-        )
+        rate = tokens[0] / median
+        print(f"{label:>9}  {shown:>12}  {median:13.2f}  {min(times):7.2f}  {max(times):7.2f}  {rate:12.0f}")
     total_time = sum(x["ttft"] for x in rows)
     total_tokens = sum(x["prompt"] - x["cached"] for x in rows)
     per_request = statistics.median(x["ttft"] for x in rows)
