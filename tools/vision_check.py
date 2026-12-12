@@ -1267,10 +1267,26 @@ def main() -> int:
                     **apart(keys_j, seen["keys"], cuts),
                     "cold cut there identical to cold": bool(np.array_equal(cut["logits"], cold["logits"])),
                 }
+                # the indexer's block keys (Qwen4) of the blocks wholly past the re-run (None: the model has none)
+                ends = [a for a, c in planned if c == pos]
+                first_block = -(-max(ends) // v_frame.BLOCK) if ends else None
+                blocks = [k for k in keys_j if k.endswith(".blockkeys")]
+                jump["at the load"]["block keys past the re-run identical"] = (
+                    None
+                    if not blocks
+                    else bool(
+                        first_block is not None
+                        and all(
+                            np.array_equal(keys_j[k][:, :, first_block:], seen["keys"][k][:, :, first_block:])
+                            for k in blocks
+                        )
+                    )
+                )
             # the gate (the maintainer, 2026-12-12; docs/08-vision.md, 22.6): what the load put in place is a cold
-            # run's bit for bit (the recurrent states, and every key from where the re-run ends), the cold logits
-            # unchanged by the cut there, and the top token agrees. The KL is reported, not gated: the re-run's
-            # slots round otherwise than the cold run's calls, which the rest of the prompt amplifies.
+            # run's bit for bit (the recurrent states, every attention key from where the re-run ends, the block keys
+            # of the blocks past it), the cold logits unchanged by the cut there, and the top token agrees. The KL is
+            # reported, not gated: the re-run's slots round otherwise than the cold run's calls, which the rest of the
+            # prompt amplifies.
             at_load = jump.get("at the load", {})
             rerun_end = max((a for a, c in planned if c == at_load.get("slot")), default=None)
             kept = [
@@ -1286,6 +1302,7 @@ def main() -> int:
                 and kept
                 and all(kept)
                 and at_load.get("cold cut there identical to cold", False)
+                and at_load.get("block keys past the re-run identical") is not False
             )
             built["side request, then the conversation again"] = jump
             print("jump", json.dumps(jump))
