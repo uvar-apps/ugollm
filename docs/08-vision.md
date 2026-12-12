@@ -1,15 +1,18 @@
 # Vision: images through the mmproj files
 
-Status: plan, 2026-12-10; all ten decisions of section 13 answered by 2026-12-12. V0 to V4 done on 2026-12-11
+Status: plan, 2026-12-10; all twelve decisions of section 13 answered by 2026-12-12. V0 to V4 done on 2026-12-11
 (sections 15–19): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B and Qwen3.8-Flash-Next, one session, held to
 the state gate as decision 8 restated it. V5 done on 2026-12-12 (section 20): images at the production flags,
 `--sessions N --batch-verify`; with `--mmproj` the sessions' positions fall below the native context on Flash-Next
 and Qwen4 `UD-Q8_K_XL`, accepted and documented (decision 9). V6 done on 2026-12-12 (section 21): a prompt that
 does not extend what a session holds resumes from a checkpoint with images held, its keys turned to the frame; its
 gate is V3's reference gate for each variant, which every variant meets, two Flash-Next near ties further from the
-cold run than the rest (decision 10). Without `--mmproj` a server refuses media parts with a 400 (since V2).
+cold run than the rest (decision 10). V7 done on 2026-12-12 (section 22): the encoder's attention in one kernel
+per block of queries and image calls at the session's fixed lengths; an image request's first token comes 1.6 to
+2.0 times sooner than in V6, and Gufo's numbers on the same images are measured (decisions 11 and 12). Without
+`--mmproj` a server refuses media parts with a 400 (since V2).
 Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8), section 13 the decisions, sections
-15–21 the results.
+15–22 the results.
 
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
@@ -294,7 +297,7 @@ n tokens would have to fit in the m slots between them. Gaps make slots larger, 
 | V1–V2 | none (`src/ugollm/vision`, tools, tests); V2 adds Pillow to `pyproject.toml` and `uv.lock` | none (the vision set's own key) | — |
 | V2, decision 7 | `server/app.py`: media parts refused without a handler | none (`app.py` is not hashed) | all, so the replay proof on the three files |
 | V3–V6 | `server/serve.py`: the argument and one dispatch | none (`serve.py` is not hashed) | all, so the replay proof on the three files |
-| V7 | none | none | — |
+| V7 | `server/serve.py`: the dispatch to `ugollm.vision_speed` | none (`serve.py` is not hashed) | all, so the replay proof on the three files |
 | V8 | README, HANDOFF.md, site | none | — |
 
 ## 9. Design
@@ -570,7 +573,7 @@ backed for the image (9.3).
 | V4. Flash-Next, one session (done, section 19) | The same for Flash-Next `UD-Q4_K_XL`, copied, not shared, where it differs. | As V3, on Flash-Next, with its largest multi-call reference (section 7). |
 | V5. Sessions (done, section 20; decision 9) | The vision runner on `--sessions N --batch-verify` for both models. Admission counts image tokens. | An image request beside text requests: the text requests' lines equal those of the same run without the image request, as far as the decision of 2026-12-07 (docs/07, 8) allows. The image request's output equals V3's and V4's alone within the gate. First start at the production session counts under `FLOOR_GIB`. |
 | V6. Reuse (done, section 21; decision 10) | Identity ids through the engine, rotation back on reuse, a session taken over, checkpoints. | A second turn after an image runs only its new tokens. A turn that resumes from a checkpoint inside an image, or in the 3 tokens after it, gives the same output as a cold run, within the gate, with no second rotation. An edit before an image gives the same output as a cold run of the edited prompt, within the gate. A different image of the same size is never reused. |
-| V7. Speed | Flash-style encoder attention if V1 calls for it. Embedding cache. Gufo's numbers on the same images, if a Gufo build is at hand. | Per-request medians stated beside totals, with dates and sources (rule 7). |
+| V7. Speed (done, section 22; decisions 11 and 12) | Flash-style encoder attention if V1 calls for it. Embedding cache. Gufo's numbers on the same images, if a Gufo build is at hand. | Per-request medians stated beside totals, with dates and sources (rule 7). |
 | V8. Documents | README section, HANDOFF.md, website. | README covers `--mmproj` before any tag or push, and says that Flash-Next `UD-IQ4_XS` is no longer re-verified, and that with `--mmproj` the sessions' positions fall below the native context on Flash-Next and Qwen4 `UD-Q8_K_XL` (decision 9). |
 
 ## 12. Order and reasons
@@ -635,6 +638,15 @@ backed for the image (9.3).
     the cold run, at the cost of running every token before the edit again).
     **Decided on 2026-12-12: the gate for each variant.** The near ties are documented (21.4); starting over
     instead is not built.
+11. **An embedding cache, and splitting encodes** (asked at the start of V7). Keep an image's rows after its
+    request, so that a later request with the same picture skips its encode; and split a long encode across engine
+    rounds, so that the other sessions decode meanwhile.
+    **Decided on 2026-12-12: neither in V7.** Recorded with the numbers in 22.7.
+12. **The jump case's gate** (asked after V7's checks, section 22.6). On Qwen4 `UD-Q4_K_XL` the resume check's jump
+    scored KL 0.0102 to a cold run against its line of 0.01, while what the load puts in place is a cold run's bit
+    for bit; only the text slots the jump re-runs (V6's design) round otherwise. Gate the case on the load, the KL
+    reported (recommended), or keep the line.
+    **Decided on 2026-12-12: gate on the load.** `tools/vision_check.py` since 079622e.
 
 ## 14. Risks and open questions
 
@@ -2412,3 +2424,283 @@ batch 1, as in 20.7.
   linearly (21.3). Not gated. V0's 64 rounds gave 0.7% to 0.9%, the output still within its B runs' range (15.1).
 - **Not V6's:** the positions below the native context with `--mmproj` (decision 9), an encode stalling every session
   (20.8, for V7), the image program's symbolic length (18.7, for V7).
+
+## 22. V7 results (2026-12-12)
+
+V7 is done: its checks and proofs pass on the three files (22.6), the jump case gated on what its load puts in
+place (decision 12). Scope, decided on 2026-12-12: the fused encoder attention, image calls at fixed lengths (the
+symbolic program 18.7 left), and Gufo's numbers; no embedding cache and no splitting of encodes (decision 11, 22.7).
+- **An image request's first token comes 1.6 to 2.0 times sooner** (22.4, loaded starts, 5 requests a size,
+  per-request medians): on Qwen4 `UD-Q4_K_XL` 1.17 / 2.47 / 5.04 / 17.16 s for images of 1,002 / 2,042 / 3,602 /
+  8,162 tokens, against V6's 1.89 / 4.43 / 9.36 / 34.58 s; on Flash-Next 1.78 / 3.55 / 6.75 / 22.78 s against
+  2.90 / 6.39 / 12.29 / 42.45 s. The median of all 20 requests: 3.81 s against 6.94 s, and 5.14 s against 9.25 s.
+- **The encoder's attention is one kernel per block of queries** (22.1): encodes take half the time, 13.0 s for
+  8,160 tokens on Qwen4 against 28.3 s.
+- **Image calls run at the session's fixed lengths** (22.2): a call of 1,003 rows took 0.93 s through the symbolic
+  program and takes 0.46 s padded to 1,024. Beyond its encode, an image request now costs 0.14 to 0.30 s more than
+  the same number of tokens sent as text on Qwen4 (0.7 to 2.4 s more in V6), 0.37 to 0.55 s on Flash-Next (1.2 to
+  4.4 s, 22.4).
+- **Memory** (22.3): the eleven image prefill programs share one arena, so a start that loads the vision set holds
+  what V6's did (positions within 1% of V6's on each file). A start that builds it holds 3.9 GiB more on Flash-Next
+  until the next start, and takes about 10.5 minutes more.
+- **Gufo on the same images** (22.5): level in total on Qwen4 (130.3 s against 129.7 s) and ahead per request
+  (median 3.39 s against 3.81 s: ahead at the three smaller sizes, behind at 8,162 tokens); on Flash-Next ahead at
+  every size (median 4.42 s against 5.14 s, total 156.0 s against 174.2 s).
+- **The proofs of section 8** (22.6): every check passes on the three files once an image call of fewer rows than
+  the DeltaNet convolution's reach runs through the symbolic program (22.2; two of the first runs stopped on a GPU
+  fault). Without `--mmproj` the replay is IDENTICAL to main's; with image conversations beside it, IDENTICAL
+  apart from the session index, as in V6.
+
+### 22.1 What was built
+
+All in `ugollm.vision_speed`, a package of its own for the reason of the earlier steps (21.1): the vision sets of
+V3 to V6 load unchanged. Nothing a server without `--mmproj` runs is changed, except the dispatch.
+- **`attention`**: the encoder's attention for one block of 64 queries in one kernel, tinygrad's RDNA flash
+  attention changed for the encoder: no causal mask (keys past the image's patches masked), the encoder's
+  patch-major layout, the head width 72 padded to 80, WMMA 16×16×16, 4 waves of 16 query rows, Q held in registers,
+  64 keys a round with 16-byte loads, the probabilities in LDS of their own. V1's attention ran a tile of 512
+  queries at a time through three programs (`att_init`, `att_step` over blocks of 512 keys, `att_finish`), its
+  running softmax in memory between the steps.
+- **`encoder`**: V1's encoder with that attention: one program per block size (`attend4096`, `attend512`) in place
+  of V1's three; the encoder's other programs are V1's.
+- **`model`**: `SpeedVisionModel`, V3's vision model with the fused encoder and the fixed-length image calls (22.2,
+  22.3). The vision set's key covers this package's sources and the lengths, so no set saved by V3 to V6 is loaded
+  here, nor this one's there.
+- **`runner`**: `Speeding` before each of V6's four runners: it makes `SpeedVisionModel` and wraps the image call
+  (22.2). Each call is logged with its rows, its padding and its seconds, its encode apart.
+- **`serve`**: V6's servers in every mode, with the runners' classes changed.
+- **`server/serve.py`**: `--mmproj` goes to `ugollm.vision_speed.serve`, in every mode.
+- **Tools:** `tools/vision_encoder_check.py --fused` holds the fused encoder to V1's gates against float64;
+  `tools/vision_bench.py` (new) times image requests against any server, `--text` the same requests as plain text;
+  `tools/vision_check.py --speed` runs every check on V7's runners (22.6), `--symbolic` with every image call
+  through the symbolic program; its jump case also compares what the load put in place with a cold run's.
+- **Tests (CPU),** `tests/test_vision_speed.py`: the encoder makes one attention program per block; the vision
+  model's constructor is V3's with only the listed changes; the length rule; the room and written end of an image
+  call; the real runner over V6's fake session with side requests of every length before a jump (the padding never
+  reaches the keys the jump reuses; the test fails when the room is ignored); the class order; each mode's server
+  equals V6's apart from the runner; the dispatch.
+
+### 22.2 Image calls at fixed lengths
+
+An image call ran in one program of a symbolic length, up to the chunk (18.2). At a symbolic length tinygrad gives
+elementwise kernels no workgroup, and ugollm's kernels compute at the largest length: on Qwen4 a call of 1,003 rows
+took 0.93 s, one of 2,031 rows 1.37 s, and one of 12 rows 0.55 s (one request per size, the server's log,
+2026-12-12). The session already has prefill programs at fixed lengths for a prompt's last stretch (384 to the
+chunk, 2,048), padded past the call's own rows.
+
+- **The call** runs in the shortest of those lengths that takes it, through `_image_prefill_padded`: V3's image
+  program inside `UpstreamSession._prefill_padded`'s padding (the rows past the call's own read zeros, the logits
+  and the hidden kept for the first draft are the last real row's, Flash-Next's recurrent state is taken at the
+  last real row). The padding writes cache entries past the call's rows; the runner records how far
+  (`_written_end`), as for a padded text call, so no later prompt takes them for its own.
+- **Never over keys a prompt reuses.** A prompt that resumes past an earlier request's keys jumps to a checkpoint
+  once it reaches the jump's slot (21.1). The runner gives the model that slot (`room`) during an image call, and a
+  call pads only up to it; where no length fits, the call runs through the symbolic program, as it does past the
+  context's end. In a sessions server the padding stays inside what `feed` backed: two chunks past the prompt.
+- **Never fewer rows than the convolution's reach.** The fused DeltaNet prefill keeps the convolution's state from
+  the call's last 3 real rows and reads only the call's own rows (`ugollm.tg.kernels.deltafuse.prefill`). The first
+  checks (22.6) stopped on Flash-Next and `UD-Q8_K_XL` right after an image call of 2 rows padded to 384: an MMU
+  fault on an address no buffer holds, then the next text call's read timed out (the store window started a row
+  before the call's rows). A call of fewer rows than the reach (taken from the model's blocks) now runs through the
+  symbolic program. The benches of 22.4 had no such call (their shortest image calls: 12 rows on Qwen4, 16 on
+  Flash-Next), so their times stand for the fixed code.
+- **Times on Qwen4** (one request per size): 1,003 rows padded to 1,024 0.46 to 0.48 s (0.93 s symbolic), 2,031 to
+  2,048 0.81 to 0.83 s (1.37 s), 12 to 384 0.20 s (0.55 s), 1,572 to 1,792 0.80 s. On Flash-Next 1,002 to 1,024
+  0.83 to 0.91 s (1.64 s symbolic), 2,002 to 2,048 1.44 to 1.55 s (2.27 s), 40 to 384 0.39 s (0.90 s).
+
+### 22.3 Memory: one arena for the image programs
+
+tinygrad plans each program's intermediates as views into one arena. On Qwen4 the image prefill programs' arenas
+are 2.20 GiB (symbolic), then 2.24 GiB at 2,048 rows down to 0.43 GiB at 384: 12.0 GiB more for the ten fixed
+lengths, 5.5 GiB on Flash-Next. Image calls never run at once (each is awaited, and the sessions' copies of the
+image program share one arena already, 20.1). So once the set is saved, the eleven programs are linked to one
+arena as large as the largest: 2.24 GiB on Qwen4, 0.86 GiB on Flash-Next. They share it with no other program:
+decision 9 (no image arena over the model's programs') stands.
+
+- **The first build fell below the floor on Flash-Next** (the guard stopped it at 4.9 GiB available): until the
+  save, each captured program held its arena, and each capture's own run freed its intermediates into the
+  allocator's cache, at sizes no other length reuses. The warm-up now gives both back after each program is
+  captured. The builds since kept at least 7.4 GiB available on Flash-Next, 26.0 GiB on `UD-Q8_K_XL` and 39.3 GiB
+  on `UD-Q4_K_XL`.
+- **A program planned otherwise stops the start** (its intermediates not int8 arenas): an arena each would take
+  Flash-Next below its floor.
+
+| File | Vision parts taken, loaded start | V6 | Positions, loaded start | V6 | Taken / positions, start that builds |
+|---|---|---|---|---|---|
+| Flash-Next `UD-Q4_K_XL` | 2.3 GiB | 2.2 GiB | 241,503 | 240,131 | 6.2 GiB / 106,620 |
+| Qwen4 `UD-Q4_K_XL` | 4.1 GiB | 3.8 GiB | 1,602,789 | 1,593,031 | 8.1 GiB / 1,426,857 |
+| Qwen4 `UD-Q8_K_XL` | 4.0 GiB | 3.9 GiB | 928,071 | 912,165 | 6.7 GiB / 813,993 |
+
+- **A start that builds the set** takes 589 to 644 s for it (the fused encoder alone: 115 s on Qwen4, 139 s on
+  Flash-Next), 454 to 495 s of that for
+  the ten fixed-length programs, and holds more until the server stops: on Flash-Next the server's process 2.7 GiB
+  and the compile workers 1.1 GiB more than on a loaded start (their proportional set sizes once ready), which is
+  the 3.9 GiB more taken. Host memory left by compiling, not device buffers (inferred: what each process holds,
+  not traced inside it). The pool's budget is set from what is taken, so that start serves fewer positions; the
+  next start loads the set. V6's starts that built held 1.5 GiB more than its loaded ones on Flash-Next.
+- Every "available" figure here is about 7 GB below a clean machine's: the scratch files of this work took 7.4 GB of
+  the memory-backed `/tmp` throughout, the V6 baseline included.
+
+### 22.4 At the server
+
+`tools/vision_bench.py` against a test server at the production flags with `--mmproj` (`--sessions 8
+--batch-verify` on Qwen4, `--draft-temperature 1 --sessions 4 --batch-verify` on Flash-Next): screenshot-like
+pictures of an editor window (a different excerpt of this repository's source each request) at four sizes, a new
+conversation each, `max_tokens` 1, one request at a time, 5 rounds after one unmeasured request. Time to first token
+at the client, per-request medians (lowest to highest). V6: HEAD 0f0c743, 2026-12-12 15:30 to 16:00; V7: 26c6de3
+with the dispatch (22.6), 19:46 to 19:59, each a start that loaded its sets.
+
+| File | Image | V6 | V7 | V7 lowest to highest |
+|---|---|---|---|---|
+| Qwen4 `UD-Q4_K_XL` | 1280×800, 1,002 tokens | 1.89 s | 1.17 s | 1.16 to 1.33 s |
+| | 1920×1080, 2,042 | 4.43 s | 2.47 s | 2.46 to 2.60 s |
+| | 2560×1440, 3,602 | 9.36 s | 5.04 s | 5.02 to 5.19 s |
+| | 3840×2160, 8,162 | 34.58 s | 17.16 s | 17.03 to 17.26 s |
+| | all 20: median; total | 6.94 s; 251.7 s | 3.81 s; 129.7 s | 576 prompt tok/s |
+| Qwen4 `UD-Q8_K_XL` | 1,002 | 1.99 s | 1.30 s | 1.30 to 1.47 s |
+| | 2,042 | 4.53 s | 2.67 s | 2.64 to 2.83 s |
+| | 3,602 | 9.48 s | 5.31 s | 5.26 to 5.48 s |
+| | 8,162 | 34.84 s | 17.51 s | 17.35 to 17.95 s |
+| | all 20 | 7.08 s; 255.0 s | 4.04 s; 135.1 s | 553 tok/s |
+| Flash-Next `UD-Q4_K_XL` | 1,002 | 2.90 s | 1.78 s | 1.69 to 2.16 s |
+| | 2,042 | 6.39 s | 3.55 s | 3.50 to 3.59 s |
+| | 3,602 | 12.29 s | 6.75 s | 6.69 to 7.15 s |
+| | 8,162 | 42.45 s | 22.78 s | 22.08 to 23.08 s |
+| | all 20 | 9.25 s; 320.7 s | 5.14 s; 174.2 s | 432 tok/s |
+
+**Where the time goes** (the server's log: the encode, and the rest of the time to first token; medians):
+
+| File | Image tokens | Encode V6 | Encode V7 | Rest V6 | Rest V7 | The same tokens as text (control) |
+|---|---|---|---|---|---|---|
+| Qwen4 `UD-Q4_K_XL` | 1,000 | 0.67 s | 0.38 s | 1.27 s | 0.83 s | 0.55 s |
+| | 2,040 | 2.16 s | 1.12 s | 2.23 s | 1.32 s | 1.02 s |
+| | 3,600 | 6.38 s | 3.10 s | 2.94 s | 1.91 s | 1.73 s |
+| | 8,160 | 28.26 s | 13.03 s | 6.17 s | 3.95 s | 3.81 s |
+| Flash-Next `UD-Q4_K_XL` | 1,000 | 0.74 s | 0.41 s | 2.14 s | 1.36 s | 0.99 s |
+| | 2,040 | 2.50 s | 1.15 s | 3.79 s | 2.36 s | 1.81 s |
+| | 3,600 | 7.25 s | 3.32 s | 4.95 s | 3.42 s | 3.03 s |
+| | 8,160 | 31.39 s | 15.55 s | 10.97 s | 7.08 s | 6.61 s |
+
+- **The control:** `vision_bench.py --text`, the question after an excerpt of the same sources as plain text, 3
+  rounds of four lengths, 1,084 to 10,083 tokens (V6's servers, 16:26 to 16:30; 1,829 to 2,254 tok/s on Qwen4, 994
+  to 1,282 on Flash-Next). The column is a straight line fitted to its 12 requests (time against tokens) at each
+  image's token count: an estimate, not a measurement at those counts. `UD-Q8_K_XL` was not run as text.
+- **What remains beyond the text:** 0.14 to 0.30 s on Qwen4 and 0.37 to 0.55 s on Flash-Next (V6: 0.7 to 2.4 s and
+  1.2 to 4.4 s). In each image
+  request a short text call comes before the image's stretch (17 tokens on Qwen4, 46 on Flash-Next) and one after
+  it (the prompt's last stretch): 0.15 s and 0.29 s on Qwen4, 0.27 s and 0.23 s on Flash-Next (the server's log,
+  one request). And the engine's slices of 4 chunks end at multiples of 2,048, which splits a stretch there: the
+  2,042-token image runs as 2,031 rows and 12 (0.81 s and 0.20 s on Qwen4). Not changed in V7 (22.8).
+- **The encode is the larger share** at every size from 2,040 tokens: 46% to 76% on Qwen4, 33% to 69% on
+  Flash-Next. Host preparation (decoding, resizing, patches) takes at most 0.1 s of it.
+
+### 22.5 Gufo on the same images
+
+Gufo 616aafff (2026-12-06, built from the maintainer's checkout as for the earlier comparisons) with its vision
+sidecar (`--mmproj`, the same BF16 file) and MTP drafting (Qwen4: the model's own MTP weights; Flash-Next:
+`mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf`, the block ugollm drafts with), at the native context. That build refuses
+8 sessions there (each holds 31.0 GiB of state on Qwen4, 9.6 GiB on Flash-Next), so it ran with the most that fit:
+2 on Qwen4, 3 on Flash-Next. The requests come one at a time, so the session count should not enter their times
+(inferred). The same `vision_bench.py` run as 22.4 (the same pictures and questions, 5 rounds after one unmeasured
+request), 2026-12-12 22:07 to 22:13. Gufo counted the same prompt tokens as ugollm (74,700 and 75,300 over the 20
+requests), and every reply on both servers is "The". Its log gives the whole request only, not the encode apart.
+
+| File | Image tokens | ugollm V7 | Gufo | ugollm / Gufo |
+|---|---|---|---|---|
+| Qwen4 `UD-Q4_K_XL` | 1,002 | 1.17 s | 0.86 s | 1.36 |
+| | 2,042 | 2.47 s | 2.06 s | 1.20 |
+| | 3,602 | 5.04 s | 4.74 s | 1.06 |
+| | 8,162 | 17.16 s | 18.46 s | 0.93 |
+| | all 20: median; total | 3.81 s; 129.7 s | 3.39 s; 130.3 s | 1.12; 1.00 |
+| Flash-Next `UD-Q4_K_XL` | 1,002 | 1.78 s | 1.30 s | 1.37 |
+| | 2,042 | 3.55 s | 2.76 s | 1.29 |
+| | 3,602 | 6.75 s | 5.98 s | 1.13 |
+| | 8,162 | 22.78 s | 21.15 s | 1.08 |
+| | all 20 | 5.14 s; 174.2 s | 4.42 s; 156.0 s | 1.16; 1.12 |
+
+- **On Qwen4 the totals are level** (129.7 s against 130.3 s), the largest image weighing most. Per request, Gufo
+  is ahead: median 3.39 s against 3.81 s, and at the three smaller sizes (by 0.31 s at 1,002 tokens), while
+  ugollm is ahead by 1.3 s at 8,162 tokens.
+- **On Flash-Next Gufo is ahead at every size**, by 0.48 s at 1,002 tokens and 1.63 s at 8,162: median 4.42 s
+  against 5.14 s, total 156.0 s against 174.2 s.
+- V6 took 1.9 to 2.2 times Gufo's time on Qwen4 and 2.0 to 2.3 times on Flash-Next (V6's times in 22.4 against
+  these).
+- Where Gufo's lead at the smaller sizes comes from is not known: its log does not split the encode from the
+  rest. At 1,002 tokens on Qwen4, its whole request (0.86 s) is shorter than ugollm's encode (0.38 s) and the same
+  tokens as text (0.55 s, 22.4) together.
+
+### 22.6 The proofs of section 8
+
+**The checks** (`tools/vision_check.py --speed`, V6's checks on V7's runners, at the production session flags,
+session 1; after the fix of 22.2, 2026-12-12 20:50 to 21:48; each file's vision set built by its first run):
+
+| File | refs | state | bitwise | reuse | resume | beside |
+|---|---|---|---|---|---|---|
+| Flash-Next `UD-Q4_K_XL` | PASS: same top 110 of 112, mean \|Δlogprob\| 0.024 | PASS, the 4 controls fail | identical, symbolic and padded to 1,024 | identical; second turn KL 4.1e-4 | PASS; the jump's KL 0.0031 | PASS |
+| Qwen4 `UD-Q4_K_XL` | PASS: 110 of 112, 0.031 | PASS, the controls fail | identical, both | identical; 1.5e-6 | PASS; the jump's KL 0.0102 | PASS |
+| Qwen4 `UD-Q8_K_XL` | PASS: 109 of 112, 0.020 | PASS, the controls fail | identical, both | identical; 1.9e-5 | PASS; the jump's KL 7.8e-4 | PASS |
+
+- **The jump on `UD-Q4_K_XL`** (a side request sharing the conversation's first 16 tokens wrote over the slots after
+  them; the conversation again re-runs slots 0 to 31 and loads the checkpoint at 1,276, past the image): KL 0.0102
+  to a cold run, the same top token. V6 gave 6.9e-3 on this file, 2.5e-5 on `UD-Q8_K_XL` and 1.4e-3 on Flash-Next
+  (21.3). What the load puts in place was compared with a cold run cut at 1,276 (the cut leaves the cold logits bit
+  for bit): the recurrent states are identical, and so are the keys of slots 32 to 1,275, the image's among them.
+  Only the re-run slots differ (keys of slots 0 to 31 by at most 0.30): a call of 32 rows rounds otherwise than the
+  cold run's call of 1,024. With every image call through the symbolic program (`--symbolic`) the same comparison is
+  identical and the KL 0.0060; the padded image calls change the rounding the re-run is amplified by, not what is
+  loaded. The run before the fix gave the same 0.0102. The check gated this case on KL 0.01 (V0's spread of a prompt
+  cut into other calls, 15.1); the maintainer moved the gate to the load (decision 12): what the load puts in place
+  a cold run's bit for bit (the recurrent states and every key from where the re-run ends), the cold logits
+  unchanged by a cut there, and the same top token, the KL reported. The resume check ran again with it on the three
+  files (079622e, 22:18 to 22:33): PASS on each.
+- **Before the fix** the checks stopped on Flash-Next (in refs, `board_4096`) and on `UD-Q8_K_XL` (in resume) after
+  an image call of 2 rows padded to 384 (22.2).
+- **No image call ran with a jump pending** in the resume check (110 image calls on Qwen4, 118 on Flash-Next, 109
+  padded): the jumps there re-run text only. The padding's bound at a jump is proven on the CPU (22.1's test, which
+  fails when the bound is ignored).
+
+**Without `--mmproj`** (c1fd399, the production flags, 21:48 to 21:55): the agent replay is IDENTICAL to main's on
+the three files, every saved set loaded.
+
+**With `--mmproj`, the replay with image conversations beside it** (21.5's client and prompts, `max_tokens` 1,
+22:00 to 22:06):
+
+| File | Conversations beside | Later turns past the image | Replay's lines | 16-token request alone | Lowest free memory |
+|---|---|---|---|---|---|
+| Flash-Next `UD-Q4_K_XL` | 20, 60 requests | 40 of 40 | IDENTICAL | llama.cpp's, resumed at 112 | 12.5 GiB |
+| Qwen4 `UD-Q4_K_XL` | 20, 60 requests | 40 of 40 | IDENTICAL | llama.cpp's, resumed at 84 | 43.3 GiB |
+| Qwen4 `UD-Q8_K_XL` | 20, 60 requests | 40 of 40 | IDENTICAL | llama.cpp's, resumed at 84 | 29.5 GiB |
+
+- The replay's lines equal main's in everything but the session index: the replay ran in session 2, the
+  conversations having taken the sessions before it, where main's ran alone in session 0. 21.5 compared without
+  the index too. With it, V7's lines are V6's exactly (V6's second run on `UD-Q8_K_XL`).
+- The first turns are llama.cpp's first token, except `bars_4x3`'s three on Flash-Next ("The", the near tie of
+  20.4, as in V6). 10 first turns on Qwen4 and 5 on Flash-Next resumed from an earlier conversation's state.
+
+### 22.7 Decision 11: no embedding cache, no splitting of encodes
+
+Both were left out of V7 by the maintainer on 2026-12-12 ("neither"), to be recorded here with the numbers.
+- **An embedding cache** would keep an image's rows after its request, so that a later request with the same image
+  skips the encode. V6 already skips it in what matters most: a later turn of the same conversation resumes past the
+  image (21.5, 120 of 120 later turns), so the image is neither encoded nor run again. A cache would help a new
+  conversation that sends the same picture: 13.0 s on Qwen4 for an 8,160-token image, 0.38 s for a 1,000-token
+  one, for the memory of the image's rows (float32 at the model's width, as the image calls read them).
+- **Splitting an encode** across engine rounds would let the other sessions decode while a large image encodes: an
+  encode holds up every session (20.8), 13.0 s for 8,160 tokens on Qwen4 and 15.6 s on Flash-Next. The fused
+  attention halved that stall. Splitting would cut it into pieces of the encoder's blocks or attention tiles; each
+  piece's state must stay resident between rounds (the encoder's state is backed per image, 20.3).
+
+### 22.8 What V7 leaves
+
+- **A start that builds the vision set** takes about 10.5 minutes more than V6's and holds 3.9 GiB more host memory
+  on Flash-Next until the server stops, so it serves fewer positions (106,620 against 241,503); the next start loads
+  the set (22.3). Freeing it (returning the compiler's heap to the system, ending the compile workers after a
+  build) was not tried.
+- **The text calls around an image** (0.15 to 0.3 s each) and **the slice boundary** that splits a stretch at
+  multiples of 2,048 (a 12-row call, 0.20 s on Qwen4) are the engine's call plan, which V7 did not change (22.4).
+- **The encode** is now the larger share of an image request's time (22.4) and still holds up every session.
+- **Gufo is ahead per request** at the smaller sizes on both models and at every size on Flash-Next (22.5); where
+  its lead comes from is not traced.
+- **The padding's bound at a jump is proven on the CPU only:** no image call ran with a jump pending in the GPU
+  checks (22.6).
+- **Not V7's:** the positions below the native context with `--mmproj` (decision 9).
