@@ -477,12 +477,11 @@ Each is listed with where its details are.
 10. **The website's social preview image** (`site/img/og.png`) must be uploaded by hand: GitHub repository Settings,
     General, Social preview. There is no API for it.
 11. **Vision** (images through the mmproj files) is planned in `docs/08-vision.md`, steps V0 to V8. The maintainer
-    asked for the plan on 2026-12-10 and answered its nine decisions by 2026-12-12 (section 7 below). V0 to V5 are
-    done (docs/08 sections 15–20, not pushed): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B and
+    asked for the plan on 2026-12-10 and answered its ten decisions by 2026-12-12 (section 7 below). V0 to V6 are
+    done (docs/08 sections 15–21, not pushed): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B and
     Flash-Next, with one session (`ugollm.vision`, `ugollm.vision_flash`) and at the production flags
-    (`ugollm.vision_sessions`). V6's checks passed (section 21, not pushed): every `--mmproj` server goes through
-    `ugollm.vision_reuse`, whose prompts resume from checkpoints with images held. A reading of its Flash-Next near
-    ties is the maintainer's (21.4). The README does not cover vision yet (V8).
+    (`ugollm.vision_sessions`). Every `--mmproj` server goes through `ugollm.vision_reuse`, whose prompts resume from
+    checkpoints with images held (V6). The README does not cover vision yet (V8).
     Structured output and other new phases are not started: ask before starting one.
 
 ## 7. Decisions already made: don't re-propose these
@@ -521,7 +520,10 @@ Each is listed with where its details are.
   - Flash-Next `UD-IQ4_XS` gets no vision work and no proofs, like the 27B;
   - with `--mmproj` at the production flags, the vision parts take 2.0 to 4.0 GiB off the sessions' positions, which
     leaves fewer than the native context on Flash-Next `UD-Q4_K_XL` and Qwen4 `UD-Q8_K_XL`: accepted and
-    documented, no arena sharing (docs/08, decision 9, 2026-12-12).
+    documented, no arena sharing (docs/08, decision 9, 2026-12-12);
+  - V6's "the same output as a cold run, within the gate" is V3's reference gate for each variant. On Flash-Next an
+    edit before an image can flip a near-tie first token that the cold run keeps; starting over instead of turning
+    keys back is not built (docs/08, decision 10, 2026-12-12).
 
 ## 8. Releases, the website and GitHub
 
@@ -542,8 +544,7 @@ Each is listed with where its details are.
 ## 9. Documents
 
 - **Current:** README.md (user documentation and current numbers); this file; AGENTS.md; `tools/site/README.md`.
-- **Plan:** docs/08 (vision): analysis, design, steps V0–V8 and its decisions, all answered; V0–V5 done, V6's checks
-  passed.
+- **Plan:** docs/08 (vision): analysis, design, steps V0–V8 and its decisions, all answered; V0–V6 done.
 - **Dated logs:** docs/04 (Flash-Next), docs/05 (Qwen4), docs/06 (Qwen4's own code) and docs/07 (concurrent
   requests).
   - Each step's section is dated, and later sections supersede earlier numbers.

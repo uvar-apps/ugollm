@@ -1,12 +1,13 @@
 # Vision: images through the mmproj files
 
-Status: plan, 2026-12-10; all nine decisions of section 13 answered by 2026-12-12. V0 to V4 done on 2026-12-11
+Status: plan, 2026-12-10; all ten decisions of section 13 answered by 2026-12-12. V0 to V4 done on 2026-12-11
 (sections 15–19): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B and Qwen3.8-Flash-Next, one session, held to
 the state gate as decision 8 restated it. V5 done on 2026-12-12 (section 20): images at the production flags,
 `--sessions N --batch-verify`; with `--mmproj` the sessions' positions fall below the native context on Flash-Next
-and Qwen4 `UD-Q8_K_XL`, accepted and documented (decision 9). V6's checks passed on 2026-12-12 (section 21): a
-prompt that does not extend what a session holds resumes from a checkpoint with images held, its keys turned to the
-frame; one reading is the maintainer's (21.4). Without `--mmproj` a server refuses media parts with a 400 (since V2).
+and Qwen4 `UD-Q8_K_XL`, accepted and documented (decision 9). V6 done on 2026-12-12 (section 21): a prompt that
+does not extend what a session holds resumes from a checkpoint with images held, its keys turned to the frame; its
+gate is V3's reference gate for each variant, which every variant meets, two Flash-Next near ties further from the
+cold run than the rest (decision 10). Without `--mmproj` a server refuses media parts with a 400 (since V2).
 Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8), section 13 the decisions, sections
 15–21 the results.
 
@@ -568,7 +569,7 @@ backed for the image (9.3).
 | V3. Qwen4, one session (done, section 18) | Subclass of the Qwen4 session: the embedding prefill program, the frame shift, the vision runner. `--mmproj` dispatch. | V0's references on `UD-Q4_K_XL`, then `UD-Q8_K_XL`, within the measured gate (top-1 and log-probabilities, as the golden records do), the image that spans three prefill calls included. Proof of section 8 on the three files. Build time and disk of the vision set stated. |
 | V4. Flash-Next, one session (done, section 19) | The same for Flash-Next `UD-Q4_K_XL`, copied, not shared, where it differs. | As V3, on Flash-Next, with its largest multi-call reference (section 7). |
 | V5. Sessions (done, section 20; decision 9) | The vision runner on `--sessions N --batch-verify` for both models. Admission counts image tokens. | An image request beside text requests: the text requests' lines equal those of the same run without the image request, as far as the decision of 2026-12-07 (docs/07, 8) allows. The image request's output equals V3's and V4's alone within the gate. First start at the production session counts under `FLOOR_GIB`. |
-| V6. Reuse (checks passed, section 21; a reading wanted, 21.4) | Identity ids through the engine, rotation back on reuse, a session taken over, checkpoints. | A second turn after an image runs only its new tokens. A turn that resumes from a checkpoint inside an image, or in the 3 tokens after it, gives the same output as a cold run, within the gate, with no second rotation. An edit before an image gives the same output as a cold run of the edited prompt, within the gate. A different image of the same size is never reused. |
+| V6. Reuse (done, section 21; decision 10) | Identity ids through the engine, rotation back on reuse, a session taken over, checkpoints. | A second turn after an image runs only its new tokens. A turn that resumes from a checkpoint inside an image, or in the 3 tokens after it, gives the same output as a cold run, within the gate, with no second rotation. An edit before an image gives the same output as a cold run of the edited prompt, within the gate. A different image of the same size is never reused. |
 | V7. Speed | Flash-style encoder attention if V1 calls for it. Embedding cache. Gufo's numbers on the same images, if a Gufo build is at hand. | Per-request medians stated beside totals, with dates and sources (rule 7). |
 | V8. Documents | README section, HANDOFF.md, website. | README covers `--mmproj` before any tag or push, and says that Flash-Next `UD-IQ4_XS` is no longer re-verified, and that with `--mmproj` the sessions' positions fall below the native context on Flash-Next and Qwen4 `UD-Q8_K_XL` (decision 9). |
 
@@ -626,6 +627,14 @@ backed for the image (9.3).
    on `UD-Q8_K_XL` and at Flash-Next's lowest starts), or accept it and document it.
    **Decided on 2026-12-12: accept and document.** No arena sharing. A request longer than the sessions' positions
    ends with "no memory for positions up to N", as without `--mmproj`. The README says so (V8).
+10. **"The same output as a cold run, within the gate"** (asked after V6, section 21.4). On Flash-Next an edit
+    before an image moves two prompts whose first token is a near tie in llama.cpp itself (`board_4096`,
+    `bars_4x3`) to KL 0.16 to 0.34 from the cold run, and flips `board_4096`'s first token; the state is what a
+    round trip should leave. Read "within the gate" as V3's reference gate applied to each variant, which every
+    variant meets on every file (recommended), or start over instead of turning keys back at a load (bit for bit
+    the cold run, at the cost of running every token before the edit again).
+    **Decided on 2026-12-12: the gate for each variant.** The near ties are documented (21.4); starting over
+    instead is not built.
 
 ## 14. Risks and open questions
 
@@ -2070,9 +2079,9 @@ nothing these servers run.
 
 ## 21. V6 results (2026-12-12)
 
-V6's checks passed on the three files, at the production flags and with one session. One reading is the
-maintainer's to give (21.4): on Flash-Next, an edit before an image moves two near-tie prompts further from the cold
-run than the rest of the check.
+V6 is done: its checks passed on the three files, at the production flags and with one session. On Flash-Next, an
+edit before an image moves two near-tie prompts further from the cold run than the rest of the check; the maintainer
+read "within the gate" as V3's reference gate for each variant, which every variant meets (decision 10, 21.4).
 - **Reuse with images** (`ugollm.vision_reuse`, 21.1): a prompt that does not extend what a session holds resumes
   from a checkpoint, as text does, with the cached keys turned to the frame of the images before it. Until V6 it
   started over whenever the state held an image (18.7).
@@ -2312,6 +2321,8 @@ tokens have p ≈ 1.0 and every KL to the cold run is at most 4.4e-5.
   0.19 here. So no KL line separates a wrong rotation from a near tie; the state check does (21.3).
 - **What would remove it,** not built: a load that would rotate keys back starts over instead. An edit before an
   image would then equal the cold run bit for bit, at the cost of running again every token before the edit.
+- **Decided on 2026-12-12 (decision 10):** "within the gate" is V3's reference gate applied to each variant, which
+  every variant meets on every file. The near ties stay as documented here; starting over instead is not built.
 
 ### 21.5 At the server
 
@@ -2391,7 +2402,8 @@ batch 1, as in 20.7.
 
 ### 21.7 What V6 leaves
 
-- **The near ties of 21.4:** the maintainer's reading of "the same output as a cold run, within the gate".
+- **The near ties of 21.4:** within the gate for each variant (decision 10). On Flash-Next an edit before an image
+  can flip a near-tie first token that the cold run keeps.
 - **No server run turned keys at a load.** Every later turn resumed at the end of an image's stretch, where nothing
   turns; loads that turn keys back (an edit) or forward (a jump) ran in the tool and the CPU tests only.
 - **Image requests that decode beside a request change its text**, as any decoding neighbour does (docs/07, decision
