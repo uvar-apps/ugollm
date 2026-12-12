@@ -755,7 +755,7 @@ def main() -> int:
                 l2 = np.array(vision.prefill(t, after, zeros, np.zeros(len(ids), dtype=bool)), dtype=np.float32)
             finally:
                 if args.speed:
-                    vision.padding = True
+                    vision.padding = not args.symbolic
             s2 = state(len(ids))
             same_logits = bool(np.array_equal(l1, l2))
             same_state = all(np.array_equal(s1[k], s2[k]) for k in s1)
@@ -767,7 +767,8 @@ def main() -> int:
                 "state_identical": same_state,
                 "state_max_diff": worst,
             }
-            if args.speed:  # V7: the call padded to a fixed length, through the image program and the session's own
+            # V7: a call padded to a fixed length, through the image program and the session's own
+            if args.speed and not args.symbolic:
                 runner.forget()
                 if sessions:
                     back(runner, len(ids))
