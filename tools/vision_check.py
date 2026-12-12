@@ -30,7 +30,9 @@ checks, in the order given:
             the past not rotated, rows and columns swapped, image tokens at their slots' plain rows.
             `--state-prompt long`: over 16,384 slots of documents, an image, text, a second image (section 18.3).
   bitwise   a text-only call through the image program against the session's own program (a symbolic call of
-            the same length): logits and caches compared bit for bit (section 14).
+            the same length): logits and caches compared bit for bit (section 14). With `--speed`, also the same
+            call padded to a fixed length through V7's image program and the session's own padded program (a
+            prompt's last stretch): logits, caches and the hidden kept for the first draft, bit for bit.
   reuse     after an image request: a text request that shares its first tokens equals a cold run bit for bit
             (no checkpoint of the image request lies in the tokens they share, so it starts over), and a second
             turn that extends the image request runs only its new tokens and agrees with a cold run of the whole
@@ -120,6 +122,7 @@ def main() -> int:
     ap.add_argument("--session", type=int, default=1, help="with --sessions: the session the checks run on")
     ap.add_argument("--beside-prompt", default="board_4096", help="the beside check's image prompt, or long")
     ap.add_argument("--beside-cycles", type=int, default=4, help="the beside check's cycles after each image call")
+    ap.add_argument("--speed", action="store_true", help="step V7's runners (ugollm.vision_speed.runner)")
     ap.add_argument("checks", nargs="*", default=["refs", "state", "bitwise", "reuse", "resume"])
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
@@ -193,6 +196,15 @@ def main() -> int:
         base_runner: Any = ReuseFlashVisionSessionRunner if flash else ReuseVisionSessionRunner
     else:
         base_runner = ReuseFlashVisionRunner if flash else ReuseVisionRunner
+    if args.speed:  # those `ugollm.vision_speed.serve` makes (step V7): the fused encoder, fixed-length image calls
+        from ugollm.vision_speed import runner as speed_runner
+
+        base_runner = {
+            ReuseFlashVisionSessionRunner: speed_runner.SpeedFlashVisionSessionRunner,
+            ReuseVisionSessionRunner: speed_runner.SpeedVisionSessionRunner,
+            ReuseFlashVisionRunner: speed_runner.SpeedFlashVisionRunner,
+            ReuseVisionRunner: speed_runner.SpeedVisionRunner,
+        }[base_runner]
 
     class Runner(base_runner):  # type: ignore[misc,valid-type]
         """The production runner, with the switches the state check and its controls need."""
@@ -203,11 +215,18 @@ def main() -> int:
         # keys of slots lo .. hi - 1 and the block keys of the blocks that start in block lo .. hi - 1, written at
         # llama.cpp's positions plus that total; ("rotate", lo, hi, d) as VisionModel.rotate
         log: list[tuple[Any, ...]] | None = None
+        # with --speed, while not None: each production image call's slots, the next jump's slot (`room`) and where
+        # its padding ended (0: the symbolic program)
+        calls: list[dict[str, Any]] | None = None
 
         def _image_call(self, a: int, b: int) -> Any:
             before = self.frame.total
             if self.mode == "production" and not self.control:
+                jumps = getattr(self, "_jumps", None)
+                room = jumps[0][0] if jumps else None
                 out = super()._image_call(a, b)
+                if self.calls is not None and args.speed:
+                    self.calls.append({"a": a, "b": b, "room": room, "end": int(self.session.padded_end)})
             else:
                 out = image_call_variant(self, a, b)
             if self.log is not None:
@@ -724,7 +743,13 @@ def main() -> int:
             t = np.asarray(ids, dtype=np.int32)
             after = np.append(t[1:], np.int32(ids[-1]))
             zeros = np.zeros((len(ids), vision.settings.out), dtype=np.float32)
-            l2 = np.array(vision.prefill(t, after, zeros, np.zeros(len(ids), dtype=bool)), dtype=np.float32)
+            if args.speed:  # the symbolic program here; the fixed-length one below
+                vision.padding = False
+            try:
+                l2 = np.array(vision.prefill(t, after, zeros, np.zeros(len(ids), dtype=bool)), dtype=np.float32)
+            finally:
+                if args.speed:
+                    vision.padding = True
             s2 = state(len(ids))
             same_logits = bool(np.array_equal(l1, l2))
             same_state = all(np.array_equal(s1[k], s2[k]) for k in s1)
@@ -736,6 +761,29 @@ def main() -> int:
                 "state_identical": same_state,
                 "state_max_diff": worst,
             }
+            if args.speed:  # V7: the call padded to a fixed length, through the image program and the session's own
+                runner.forget()
+                if sessions:
+                    back(runner, len(ids))
+                    runner._hold()
+                s.reset()
+                p1 = np.array(s.prefill(ids, wait_each=False, following=ids[-1], ends=True), dtype=np.float32)
+                ps1, vh1, end1 = state(len(ids)), s._vh.numpy(), int(s.padded_end)
+                runner.forget()
+                s.reset()
+                vision.room = None
+                length = vision.length(len(ids))
+                p2 = np.array(vision.prefill(t, after, zeros, np.zeros(len(ids), dtype=bool)), dtype=np.float32)
+                ps2, vh2, end2 = state(len(ids)), s._vh.numpy(), int(s.padded_end)
+                results["bitwise"]["padded"] = {
+                    "length": length,
+                    "padded_end": [end1, end2],
+                    "logits_identical": bool(np.array_equal(p1, p2)),
+                    "logits_max_diff": float(np.max(np.abs(p1 - p2))),
+                    "state_identical": all(np.array_equal(ps1[k], ps2[k]) for k in ps1),
+                    "state_max_diff": max(float(np.max(np.abs(ps1[k].astype(np.float32) - ps2[k]))) for k in ps1),
+                    "kept_hidden_identical": bool(np.array_equal(vh1, vh2)),
+                }
             print(json.dumps(results["bitwise"]))
             runner.forget()
         elif check == "reuse":
@@ -776,6 +824,8 @@ def main() -> int:
             runner.forget()
         elif check == "resume":
             import hashlib
+
+            Runner.calls = []  # every production image call of the check (--speed)
 
             special = tokenizer.special_tokens
             text_top, text_mean = TEXT_GATE[label]
@@ -1244,6 +1294,21 @@ def main() -> int:
                 and not edits["doubled"]["passed"]
                 and all(r["begin at"] == k1 and r["realigned"] == 1 for r in rounds)
             )
+            if args.speed:  # V7: a padded image call ends by the next jump's slot, where one is pending
+                calls = Runner.calls or []
+                before_jump = [c for c in calls if c["room"] is not None]
+                past = [c for c in before_jump if c["end"] > c["room"]]
+                results["resume image calls"] = {
+                    "calls": len(calls),
+                    "padded": sum(1 for c in calls if c["end"]),
+                    "with a jump pending": len(before_jump),
+                    "of those padded": sum(1 for c in before_jump if c["end"]),
+                    "past the jump's slot": past,
+                    "listed": before_jump[:20],
+                }
+                print("resume image calls:", json.dumps(results["resume image calls"]))
+                passed = passed and not past
+            Runner.calls = None
             results["resume"] = {"reference prompts": summary, "rows": table, "built": built, "passed": bool(passed)}
             print("resume:", "PASS" if passed else "FAIL")
         elif check == "beside":
