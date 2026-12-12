@@ -123,6 +123,9 @@ def main() -> int:
     ap.add_argument("--beside-prompt", default="board_4096", help="the beside check's image prompt, or long")
     ap.add_argument("--beside-cycles", type=int, default=4, help="the beside check's cycles after each image call")
     ap.add_argument("--speed", action="store_true", help="step V7's runners (ugollm.vision_speed.runner)")
+    ap.add_argument(
+        "--symbolic", action="store_true", help="with --speed: every image call through the symbolic program"
+    )
     ap.add_argument("checks", nargs="*", default=["refs", "state", "bitwise", "reuse", "resume"])
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
@@ -374,6 +377,8 @@ def main() -> int:
         runner.forget()
         made.save()
         build = time.perf_counter() - t1
+    if args.symbolic:  # V7's fixed-length image calls off: V6's symbolic program for every call
+        vision.padding = False
     size = (made.path / "programs.pkl").stat().st_size if made.path and (made.path / "programs.pkl").exists() else 0
     results["vision_set"] = {
         "restored": restored,
@@ -832,12 +837,13 @@ def main() -> int:
             kl_line = 1e-2  # V0's spread of A in other calls, KL 1e-3 to 1e-2 (section 15.1)
 
             def feed_prompt(
-                prompt: list[int], mark: int = 0, at_mark: Any = None, after_begin: Any = None
+                prompt: list[int], mark: int = 0, at_mark: Any = None, after_begin: Any = None, at_load: Any = None
             ) -> dict[str, Any]:
                 """`prompt` fed as the engine feeds it (slices of 4 chunks from where `begin` puts the state), cut
                 also at `mark`, where a checkpoint is taken as `_checkpoint` takes one and `at_mark` called;
-                `after_begin` is called after `begin`. The logits after it, where `begin` put the state, the loads,
-                the key ranges realigned, and the images listed after `begin` and at the end."""
+                `after_begin` is called after `begin`, `at_load` with a checkpoint's position after each load. The
+                logits after it, where `begin` put the state, the loads, the key ranges realigned, and the images
+                listed after `begin` and at the end."""
                 before = (runner.realigns, runner.realigned_loads)
                 loads: list[int] = []
                 original = runner._load
@@ -845,6 +851,8 @@ def main() -> int:
                 def spy(checkpoint: Any) -> None:
                     loads.append(int(checkpoint.pos))
                     original(checkpoint)
+                    if at_load is not None:
+                        at_load(int(checkpoint.pos))
 
                 runner._load = spy
                 runner.log = []  # the image calls' rotations ("rotate", 0, a, d), as the state check records them
@@ -910,6 +918,26 @@ def main() -> int:
                     "kl to cold": float(np.sum(np.exp(lb) * (lb - la))),
                     "identical to cold": bool(np.array_equal(resumed, cold)),
                 }
+
+            def recurrent() -> list[Any]:
+                """The DeltaNet blocks' recurrent and convolution states (and the n-gram embedding's), as a
+                checkpoint copies them."""
+                synchronize()
+                return [t.numpy() for t in s._state_tensors()]
+
+            def apart(a: dict[str, Any], b: dict[str, Any], cuts: list[int]) -> dict[str, Any]:
+                """Every attention block's keys (`state`'s) against another's, slots `cuts[i]` .. `cuts[i+1]` - 1 apart:
+                identical, and the largest difference."""
+                out = {}
+                for lo, hi in itertools.pairwise(cuts):
+                    same, worst = True, 0.0
+                    for key in a:
+                        if key.endswith(".k") and hi > lo:
+                            ka_, kb_ = a[key][:, :, lo:hi].astype(np.float32), b[key][:, :, lo:hi].astype(np.float32)
+                            same = same and bool(np.array_equal(ka_, kb_))
+                            worst = max(worst, float(np.max(np.abs(ka_ - kb_))))
+                    out[f"keys {lo}..{hi - 1}"] = {"identical": same, "max|d|": worst}
+                return out
 
             def greedy(logits: Any, k: int) -> list[int]:
                 """`k` tokens generated greedily after `logits`, fed one at a time."""
@@ -1197,7 +1225,13 @@ def main() -> int:
                 f"</think>\n\nA reply.<|im_end|>\n{user_tag}What colour is the largest shape?{closing}"
             )
             again_ids = conv + gen + more
-            got = feed_prompt(again_ids)
+            planned: list[tuple[int, int]] = []
+            loaded: dict[str, Any] = {}
+            got = feed_prompt(
+                again_ids,
+                after_begin=lambda planned=planned: planned.extend((int(a), int(c.pos)) for a, c in runner._jumps),
+                at_load=lambda pos, loaded=loaded: loaded.update(at=(pos, state(pos), recurrent())),  # the last load's
+            )
             runner.forget()
             cold = feed_prompt(again_ids)
             jump = {
@@ -1209,6 +1243,29 @@ def main() -> int:
                 "keys realigned (ranges)": got["realigned"],
                 **against(got["logits"], cold["logits"]),
             }
+            if "at" in loaded:  # what the load put in place against a cold run's at the same slot
+                pos, keys_j, deltanet_j = loaded["at"]
+                seen: dict[str, Any] = {}
+                runner.forget()
+                cut = feed_prompt(
+                    again_ids,
+                    mark=pos,
+                    at_mark=lambda seen=seen, pos=pos: seen.update(keys=state(pos), deltanet=recurrent()),
+                )
+                cuts = sorted({0, len(head), *(a for a, _ in planned if a < pos), image_first - 1, pos})
+                jump["at the load"] = {
+                    "slot": pos,
+                    "jumps planned (at, checkpoint)": planned,
+                    "recurrent state identical": all(
+                        np.array_equal(p_, q_) for p_, q_ in zip(deltanet_j, seen["deltanet"], strict=True)
+                    ),
+                    "recurrent state max|d|": max(
+                        float(np.max(np.abs(p_.astype(np.float32) - q_)))
+                        for p_, q_ in zip(deltanet_j, seen["deltanet"], strict=True)
+                    ),
+                    **apart(keys_j, seen["keys"], cuts),
+                    "cold cut there identical to cold": bool(np.array_equal(cut["logits"], cold["logits"])),
+                }
             jump["passed"] = bool(
                 any(pos > image_first for pos in got["loads"])
                 and got["realigned"] >= 1
