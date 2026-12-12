@@ -646,7 +646,8 @@ backed for the image (9.3).
     scored KL 0.0102 to a cold run against its line of 0.01, while what the load puts in place is a cold run's bit
     for bit; only the text slots the jump re-runs (V6's design) round otherwise. Gate the case on the load, the KL
     reported (recommended), or keep the line.
-    **Decided on 2026-12-12: gate on the load.** `tools/vision_check.py` since 079622e.
+    **Decided on 2026-12-12: gate on the load.** `tools/vision_check.py` since 079622e (the indexer's block keys
+    held too since 3671a96).
 
 ## 14. Risks and open questions
 
@@ -2441,8 +2442,8 @@ symbolic program 18.7 left), and Gufo's numbers; no embedding cache and no split
   the same number of tokens sent as text on Qwen4 (0.7 to 2.4 s more in V6), 0.37 to 0.55 s on Flash-Next (1.2 to
   4.4 s, 22.4).
 - **Memory** (22.3): the eleven image prefill programs share one arena, so a start that loads the vision set holds
-  what V6's did (positions within 1% of V6's on each file). A start that builds it holds 3.9 GiB more on Flash-Next
-  until the next start, and takes about 10.5 minutes more.
+  what V6's did (positions from 1.1% below to 2.4% above V6's, two loaded starts of each file). A start that builds
+  it holds 3.9 GiB more on Flash-Next until the next start, and takes about 10.5 minutes more.
 - **Gufo on the same images** (22.5): level in total on Qwen4 (130.3 s against 129.7 s) and ahead per request
   (median 3.39 s against 3.81 s: ahead at the three smaller sizes, behind at 8,162 tokens); on Flash-Next ahead at
   every size (median 4.42 s against 5.14 s, total 156.0 s against 174.2 s).
@@ -2502,8 +2503,10 @@ chunk, 2,048), padded past the call's own rows.
   checks (22.6) stopped on Flash-Next and `UD-Q8_K_XL` right after an image call of 2 rows padded to 384: an MMU
   fault on an address no buffer holds, then the next text call's read timed out (the store window started a row
   before the call's rows). A call of fewer rows than the reach (taken from the model's blocks) now runs through the
-  symbolic program. The benches of 22.4 had no such call (their shortest image calls: 12 rows on Qwen4, 16 on
-  Flash-Next), so their times stand for the fixed code.
+  symbolic program. On Flash-Next a 4,096-token image's stretch ends 1 or 2 rows past two whole chunks, and that
+  call now runs symbolic, 0.79 to 0.88 s each, as in V6 (9 of the resume check's 118 image calls; 1 of 110 on
+  Qwen4). The benches of 22.4 had no such call (their shortest image calls: 12 rows on Qwen4, 16 on Flash-Next);
+  repeated on the fixed code, they gave the same times within 2% (22.4).
 - **Times on Qwen4** (one request per size): 1,003 rows padded to 1,024 0.46 to 0.48 s (0.93 s symbolic), 2,031 to
   2,048 0.81 to 0.83 s (1.37 s), 12 to 384 0.20 s (0.55 s), 1,572 to 1,792 0.80 s. On Flash-Next 1,002 to 1,024
   0.83 to 0.91 s (1.64 s symbolic), 2,002 to 2,048 1.44 to 1.55 s (2.27 s), 40 to 384 0.39 s (0.90 s).
@@ -2520,8 +2523,8 @@ decision 9 (no image arena over the model's programs') stands.
 - **The first build fell below the floor on Flash-Next** (the guard stopped it at 4.9 GiB available): until the
   save, each captured program held its arena, and each capture's own run freed its intermediates into the
   allocator's cache, at sizes no other length reuses. The warm-up now gives both back after each program is
-  captured. The builds since kept at least 7.4 GiB available on Flash-Next, 26.0 GiB on `UD-Q8_K_XL` and 39.3 GiB
-  on `UD-Q4_K_XL`.
+  captured. The builds since kept at least 7.3 GiB available on Flash-Next, 26.0 GiB on `UD-Q8_K_XL` and 39.3 GiB on
+  `UD-Q4_K_XL`.
 - **A program planned otherwise stops the start** (its intermediates not int8 arenas): an arena each would take
   Flash-Next below its floor.
 
@@ -2531,13 +2534,13 @@ decision 9 (no image arena over the model's programs') stands.
 | Qwen4 `UD-Q4_K_XL` | 4.1 GiB | 3.8 GiB | 1,602,789 | 1,593,031 | 8.1 GiB / 1,426,857 |
 | Qwen4 `UD-Q8_K_XL` | 4.0 GiB | 3.9 GiB | 928,071 | 912,165 | 6.7 GiB / 813,993 |
 
-- **A start that builds the set** takes 589 to 644 s for it (the fused encoder alone: 115 s on Qwen4, 139 s on
-  Flash-Next), 454 to 495 s of that for
-  the ten fixed-length programs, and holds more until the server stops: on Flash-Next the server's process 2.7 GiB
-  and the compile workers 1.1 GiB more than on a loaded start (their proportional set sizes once ready), which is
-  the 3.9 GiB more taken. Host memory left by compiling, not device buffers (inferred: what each process holds,
-  not traced inside it). The pool's budget is set from what is taken, so that start serves fewer positions; the
-  next start loads the set. V6's starts that built held 1.5 GiB more than its loaded ones on Flash-Next.
+- **A start that builds the set** takes 562 to 644 s for it (the fused encoder alone: 115 s on Qwen4, 139 s on
+  Flash-Next), 428 to 495 s of that for the ten fixed-length programs (every build of this step), and holds more
+  until the server stops: on Flash-Next the server's process 2.7 GiB and the compile workers 1.1 GiB more than on a
+  loaded start (their proportional set sizes once ready), which is the 3.9 GiB more taken. Host memory left by
+  compiling, not device buffers (inferred: what each process holds, not traced inside it). The pool's budget is set
+  from what is taken, so that start serves fewer positions; the next start loads the set. V6's starts that built
+  held 1.5 GiB more than its loaded ones on Flash-Next.
 - Every "available" figure here is about 7 GB below a clean machine's: the scratch files of this work took 7.4 GB of
   the memory-backed `/tmp` throughout, the V6 baseline included.
 
@@ -2567,6 +2570,12 @@ with the dispatch (22.6), 19:46 to 19:59, each a start that loaded its sets.
 | | 3,602 | 12.29 s | 6.75 s | 6.69 to 7.15 s |
 | | 8,162 | 42.45 s | 22.78 s | 22.08 to 23.08 s |
 | | all 20 | 9.25 s; 320.7 s | 5.14 s; 174.2 s | 432 tok/s |
+
+- **Again on the fixed code** (3671a96, after 22.2's fix, the same run with loaded starts, 23:06 to 23:19): Qwen4
+  `UD-Q4_K_XL` 1.19 / 2.47 / 5.04 / 16.93 s, median 3.79 s, total 128.7 s; `UD-Q8_K_XL` 1.31 / 2.68 / 5.31 / 17.76
+  s, 4.02 s, 135.8 s; Flash-Next 1.78 / 3.54 / 6.64 / 22.45 s, 5.06 s, 172.2 s. Within 2% of the table at every
+  size, every reply "The". The table and 22.5 keep the first run's times. Positions at those starts: 237,579 on
+  Flash-Next, 1,606,336 and 933,631 on Qwen4 (22.3's table: the first starts).
 
 **Where the time goes** (the server's log: the encode, and the rest of the time to first token; medians):
 
@@ -2650,9 +2659,10 @@ session 1; after the fix of 22.2, 2026-12-12 20:50 to 21:48; each file's vision 
   identical and the KL 0.0060; the padded image calls change the rounding the re-run is amplified by, not what is
   loaded. The run before the fix gave the same 0.0102. The check gated this case on KL 0.01 (V0's spread of a prompt
   cut into other calls, 15.1); the maintainer moved the gate to the load (decision 12): what the load puts in place
-  a cold run's bit for bit (the recurrent states and every key from where the re-run ends), the cold logits
-  unchanged by a cut there, and the same top token, the KL reported. The resume check ran again with it on the three
-  files (079622e, 22:18 to 22:33): PASS on each.
+  a cold run's bit for bit (the recurrent states, every attention key from where the re-run ends, and the indexer's
+  block keys past it), the cold logits unchanged by a cut there, and the same top token, the KL reported. The resume
+  check ran again with it on the three files (079622e, 22:18 to 22:33; with the block keys, 3671a96, 22:51 to
+  23:06): PASS on each.
 - **Before the fix** the checks stopped on Flash-Next (in refs, `board_4096`) and on `UD-Q8_K_XL` (in resume) after
   an image call of 2 rows padded to 384 (22.2).
 - **No image call ran with a jump pending** in the resume check (110 image calls on Qwen4, 118 on Flash-Next, 109
@@ -2672,8 +2682,9 @@ the three files, every saved set loaded.
 | Qwen4 `UD-Q8_K_XL` | 20, 60 requests | 40 of 40 | IDENTICAL | llama.cpp's, resumed at 84 | 29.5 GiB |
 
 - The replay's lines equal main's in everything but the session index: the replay ran in session 2, the
-  conversations having taken the sessions before it, where main's ran alone in session 0. 21.5 compared without
-  the index too. With it, V7's lines are V6's exactly (V6's second run on `UD-Q8_K_XL`).
+  conversations having taken the sessions before it, where main's ran alone in session 0. 21.5's IDENTICAL has the
+  same difference: its kept lines show the replay in session 2 (inferred that it compared without the index). With
+  it, V7's lines are V6's exactly (V6's second run on `UD-Q8_K_XL`).
 - The first turns are llama.cpp's first token, except `bars_4x3`'s three on Flash-Next ("The", the near tie of
   20.4, as in V6). 10 first turns on Qwen4 and 5 on Flash-Next resumed from an earlier conversation's state.
 
@@ -2697,7 +2708,9 @@ Both were left out of V7 by the maintainer on 2026-12-12 ("neither"), to be reco
   the set (22.3). Freeing it (returning the compiler's heap to the system, ending the compile workers after a
   build) was not tried.
 - **The text calls around an image** (0.15 to 0.3 s each) and **the slice boundary** that splits a stretch at
-  multiples of 2,048 (a 12-row call, 0.20 s on Qwen4) are the engine's call plan, which V7 did not change (22.4).
+  multiples of 2,048 (a 12-row call, 0.20 s on Qwen4), with the call of 1 or 2 rows that ends a 4,096-token image's
+  stretch on Flash-Next (0.8 s through the symbolic program, 22.2), are the engine's call plan, which V7 did not
+  change (22.4).
 - **The encode** is now the larger share of an image request's time (22.4) and still holds up every session.
 - **Gufo is ahead per request** at the smaller sizes on both models and at every size on Flash-Next (22.5); where
   its lead comes from is not traced.
