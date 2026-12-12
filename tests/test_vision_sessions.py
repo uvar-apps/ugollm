@@ -92,12 +92,12 @@ def test_mmproj_with_sessions_refusals(tmp_path: Any, monkeypatch: pytest.Monkey
 
 def test_the_dispatch_sends_mmproj_with_sessions_to_vision_sessions(monkeypatch: pytest.MonkeyPatch) -> None:
     """With `--mmproj` and `--sessions`, `--batch` or `--batch-verify`, both models go to
-    `ugollm.vision_sessions.serve`'s main as `ugollm.vision_reuse.serve` copies it (step V6); with `--mmproj` alone,
+    `ugollm.vision_sessions.serve`'s main as `ugollm.vision_speed.serve` copies it (step V7); with `--mmproj` alone,
     as in V3 and V4; without it, to the production servers."""
     from ugollm import qwen4
     from ugollm.server import serve
     from ugollm.sessions import flash_verify_serve, qwen4_verify_serve
-    from ugollm.vision_reuse import serve as vr_serve
+    from ugollm.vision_speed import serve as vr_serve
     from ugollm.weights import resolve
 
     parser = _parser()

@@ -110,7 +110,7 @@ def main(args: argparse.Namespace) -> int:
     if getattr(args, "batch", False) and getattr(args, "batch_verify", False):
         raise SystemExit("--batch and --batch-verify: one or the other")
     if getattr(args, "mmproj", None):  # images through an mmproj file (docs/08-vision.md), every mode and both
-        from ugollm.vision_reuse import serve as vision_serve  # models in ugollm.vision_reuse.serve (step V6)
+        from ugollm.vision_speed import serve as vision_serve  # models in ugollm.vision_speed.serve (step V7)
 
         return vision_serve.main(args, path)
     if qwen4.handles(path):  # Qwen4-35B-A3B runs on code of its own (ugollm.qwen4); every other model on this

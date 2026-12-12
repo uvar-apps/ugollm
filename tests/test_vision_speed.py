@@ -198,6 +198,33 @@ def test_the_servers_are_v6s_with_the_runner_changed() -> None:
         assert diff == changed, (name, sorted(diff ^ changed))
 
 
+def test_every_mmproj_server_goes_to_vision_speed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`ugollm serve --mmproj` in each mode and on each model reaches `ugollm.vision_speed.serve`'s copy of that
+    mode's server; without `--mmproj`, nothing goes there."""
+    import argparse
+
+    from ugollm import qwen4
+    from ugollm.server import serve
+    from ugollm.sessions import flash_verify_serve, qwen4_verify_serve
+    from ugollm.vision_speed import serve as vs_serve
+    from ugollm.weights import resolve
+
+    parser = argparse.ArgumentParser()
+    serve.add_parser(parser.add_subparsers())
+    seen: list[str] = []
+    monkeypatch.setattr(resolve, "find_model", lambda name: Path(name))
+    for name in ("_sessions", "_one_qwen4", "_one_flash"):
+        monkeypatch.setattr(vs_serve, name, lambda args, path, n=name: seen.append(n) or 0)
+    monkeypatch.setattr(qwen4_verify_serve, "main", lambda args, path: seen.append("qwen4 verify") or 0)
+    monkeypatch.setattr(flash_verify_serve, "main", lambda args, path: seen.append("flash verify") or 0)
+    for handles in (True, False):
+        monkeypatch.setattr(qwen4, "handles", lambda path, h=handles: h)
+        for argv in (["--mmproj", "m.gguf", "--sessions", "8", "--batch-verify"], ["--mmproj", "m.gguf"],
+                     ["--sessions", "8", "--batch-verify"]):  # fmt: skip
+            assert serve.main(parser.parse_args(["serve", "model.gguf", *argv])) == 0
+    assert seen == ["_sessions", "_one_qwen4", "qwen4 verify", "_sessions", "_one_flash", "flash verify"]
+
+
 # ---- padded image calls in the real runner (V6's fake session and client, tests/test_vision_reuse.py) ----
 
 GARBAGE = -(10**9)  # what a padding row leaves in a cache position: never a frame's total

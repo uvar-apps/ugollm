@@ -45,13 +45,13 @@ def test_mmproj_refusals(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_the_dispatch_takes_mmproj_first(monkeypatch: pytest.MonkeyPatch) -> None:
     """`ugollm serve` hands a server with `--mmproj` on Qwen4-35B-A3B, one session, to `ugollm.vision.serve`'s main
-    as `ugollm.vision_reuse.serve` copies it (step V6), and one without it to the model's own code as before."""
+    as `ugollm.vision_speed.serve` copies it (step V7), and one without it to the model's own code as before."""
     import argparse
     from pathlib import Path
 
     from ugollm import qwen4
     from ugollm.server import serve
-    from ugollm.vision_reuse import serve as vision_serve
+    from ugollm.vision_speed import serve as vision_serve
     from ugollm.weights import resolve
 
     parser = argparse.ArgumentParser()
