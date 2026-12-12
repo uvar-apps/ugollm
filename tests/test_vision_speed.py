@@ -48,20 +48,91 @@ def test_the_encoder_makes_one_attention_program_per_block(tmp_path: Path) -> No
     assert {"att_init", "att_finish", "att_step512"} <= set(base_made)
 
 
-def test_the_vision_parts_are_the_base_classes_with_two_changes() -> None:
-    """`SpeedVisionModel.__init__` is `VisionModel.__init__` with the fused encoder and this package's sources in the
-    set's key, and nothing else."""
+def test_the_vision_parts_are_the_base_classes_with_their_changes() -> None:
+    """`SpeedVisionModel.__init__` is `VisionModel.__init__` with the fused encoder, the program set that shares the
+    image programs' arena, the fixed-length programs and their inputs, and this package's sources and those
+    lengths in the set's key; nothing of the base removed but the two lines it replaces."""
     from ugollm.vision.model import VisionModel, sources_hash
     from ugollm.vision_speed.model import SpeedVisionModel, speed_sources_hash
 
-    assert _changes(VisionModel.__init__, SpeedVisionModel.__init__) == {
+    diff = _changes(VisionModel.__init__, SpeedVisionModel.__init__)
+    assert {d for d in diff if d.startswith("- ")} == {
+        "- self.programs = tl_programs.Programs(session, directory, unsaved)",
         '- self.encoder = v_encoder.Encoder(m, jit=lambda name, fn: jit(f"encoder {name}", fn))',
-        '+ self.encoder = s_encoder.Encoder(m, jit=lambda name, fn: jit(f"encoder {name}", fn))',
-        '+ "speed sources": speed_sources_hash(),',
     }
+    added = {d[2:] for d in diff if d.startswith("+ ")}
+    assert {
+        "self.programs = SharingPrograms(session, directory, unsaved)",
+        "self.programs.share = self.share_arenas",
+        'self.encoder = s_encoder.Encoder(m, jit=lambda name, fn: jit(f"encoder {name}", fn))',
+        '"speed sources": speed_sources_hash(),',
+        '"fixed lengths": list(self.lengths),',
+        'self._fixed[n] = jit(f"image prefill {n}", self._image_prefill_padded, self._fixed.get(max(self.lengths)))',
+    } <= added
+    assert not any("self._prefill_jit" in line or "self._rotate_jit" in line for line in added)
     assert speed_sources_hash() != sources_hash()
-    for name in ("prefill", "rotate", "encode", "warmup", "_image_prefill", "_rotate"):
+    for name in ("rotate", "encode", "_image_prefill", "_rotate", "read_rows", "write_rows", "frame_rows"):
         assert getattr(SpeedVisionModel, name) is getattr(VisionModel, name), name
+
+
+def test_a_call_runs_at_the_shortest_length_that_ends_in_room() -> None:
+    """The shortest of the session's lengths that takes the call and ends by the next jump's slot and within the
+    context; none (the symbolic program) when no length does or while padding is off."""
+    from types import SimpleNamespace
+
+    from ugollm.vision_speed.model import SpeedVisionModel
+
+    lengths = (384, 512, 640, 768, 896, 1024, 1280, 1536, 1792, 2048)
+
+    def length(n: int, pos: int = 0, room: int | None = None, padding: bool = True) -> int:
+        session = SimpleNamespace(pos=pos, max_context=262_144)
+        part = SimpleNamespace(session=session, slots=262_144, room=room, padding=padding, lengths=lengths)
+        return int(SpeedVisionModel.length(part, n))  # type: ignore[arg-type]
+
+    assert [length(n) for n in (1, 12, 384, 385, 1003, 1572, 2031, 2048, 2049)] == [
+        *[384] * 3,
+        512,
+        1024,
+        1792,
+        2048,
+        2048,
+        0,
+    ]
+    assert length(1003, pos=100, room=1124) == 1024  # its padding ends at the jump's slot
+    assert length(1003, pos=100, room=1123) == 0  # it would write a slot the jump reuses
+    assert length(300, pos=100, room=500) == 384
+    assert length(1003, pos=262_144 - 1010) == 0  # past the context
+    assert length(1003, padding=False) == 0
+
+
+def test_an_image_call_pads_by_the_next_jump_and_records_its_rows() -> None:
+    """`Speeding._image_call` gives the model the next jump's slot as its room while the base call runs, and records
+    the padded call's end as the written end."""
+    from types import SimpleNamespace
+
+    from ugollm.vision_speed.runner import Speeding
+
+    rooms: list[int | None] = []
+
+    class Base:
+        def _image_call(self, a: int, b: int) -> str:
+            rooms.append(self.vision.room)  # type: ignore[attr-defined]
+            self.session.padded_end = a + 1024 if b - a < 1024 else 0  # type: ignore[attr-defined]
+            return "logits"
+
+    class Runner(Speeding, Base):
+        def _who(self) -> str:
+            return "session 1"
+
+    r = Runner()
+    r.vision, r.session = SimpleNamespace(room=None), SimpleNamespace(padded_end=0)
+    r.encode_seconds, r._written_end = 0.0, 0
+    r._jumps = [(3000, "a checkpoint")]  # type: ignore[attr-defined]
+    assert r._image_call(17, 1020) == "logits"
+    assert rooms == [3000] and r.vision.room is None and r._written_end == 1041
+    r._jumps = []  # type: ignore[attr-defined]
+    assert r._image_call(1041, 3089) == "logits"  # not padded: the written end stays
+    assert rooms == [3000, None] and r._written_end == 1041
 
 
 def test_speeding_comes_first_and_makes_the_parts() -> None:
