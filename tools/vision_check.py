@@ -47,7 +47,8 @@ checks, in the order given:
             first image's place taken by another image of the same size in the earlier request (none of the image's
             positions reused). In none may an image the checkpoint lies after join the frame again. Then
             conversations built here: a side request, then the conversation again (a jump past the positions the
-            side request overwrote, the keys before it rotated forward); another conversation taking the session
+            side request overwrote, the keys before it rotated forward; what the load puts in place a cold run's
+            bit for bit, the KL to it reported); another conversation taking the session
             over (bit for bit a cold run); the keys before an edit, rotated back at the load, against themselves
             before the image rotated them (the never-rotated dimensions bit for bit, the rotated within 1e-3 a
             slot, the block keys within 1e-6: V0's lines), with controls that must fail (the load's rotation
@@ -834,7 +835,6 @@ def main() -> int:
 
             special = tokenizer.special_tokens
             text_top, text_mean = TEXT_GATE[label]
-            kl_line = 1e-2  # V0's spread of A in other calls, KL 1e-3 to 1e-2 (section 15.1)
 
             def feed_prompt(
                 prompt: list[int], mark: int = 0, at_mark: Any = None, after_begin: Any = None, at_load: Any = None
@@ -1266,11 +1266,25 @@ def main() -> int:
                     **apart(keys_j, seen["keys"], cuts),
                     "cold cut there identical to cold": bool(np.array_equal(cut["logits"], cold["logits"])),
                 }
+            # the gate (the maintainer, 2026-12-12; docs/08-vision.md, 22.6): what the load put in place is a cold
+            # run's bit for bit (the recurrent states, and every key from where the re-run ends), the cold logits
+            # unchanged by the cut there, and the top token agrees. The KL is reported, not gated: the re-run's
+            # slots round otherwise than the cold run's calls, which the rest of the prompt amplifies.
+            at_load = jump.get("at the load", {})
+            rerun_end = max((a for a, c in planned if c == at_load.get("slot")), default=None)
+            kept = [
+                v["identical"]
+                for k, v in at_load.items()
+                if k.startswith("keys ") and rerun_end is not None and int(k.split()[1].split("..")[0]) >= rerun_end
+            ]
             jump["passed"] = bool(
                 any(pos > image_first for pos in got["loads"])
                 and got["realigned"] >= 1
                 and jump["same top as cold"]
-                and jump["kl to cold"] <= kl_line
+                and at_load.get("recurrent state identical", False)
+                and kept
+                and all(kept)
+                and at_load.get("cold cut there identical to cold", False)
             )
             built["side request, then the conversation again"] = jump
             print("jump", json.dumps(jump))
