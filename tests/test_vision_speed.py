@@ -10,6 +10,7 @@ import inspect
 from pathlib import Path
 from typing import Any
 
+import pytest
 from test_vision import write_mmproj
 
 
@@ -77,7 +78,8 @@ def test_the_vision_parts_are_the_base_classes_with_their_changes() -> None:
 
 def test_a_call_runs_at_the_shortest_length_that_ends_in_room() -> None:
     """The shortest of the session's lengths that takes the call and ends by the next jump's slot and within the
-    context; none (the symbolic program) when no length does or while padding is off."""
+    context; none (the symbolic program) when no length does, for a call of fewer rows than the DeltaNet
+    convolution's reach, or while padding is off."""
     from types import SimpleNamespace
 
     from ugollm.vision_speed.model import SpeedVisionModel
@@ -86,10 +88,12 @@ def test_a_call_runs_at_the_shortest_length_that_ends_in_room() -> None:
 
     def length(n: int, pos: int = 0, room: int | None = None, padding: bool = True) -> int:
         session = SimpleNamespace(pos=pos, max_context=262_144)
-        part = SimpleNamespace(session=session, slots=262_144, room=room, padding=padding, lengths=lengths)
+        part = SimpleNamespace(session=session, slots=262_144, room=room, padding=padding, lengths=lengths, reach=3)
         return int(SpeedVisionModel.length(part, n))  # type: ignore[arg-type]
 
-    assert [length(n) for n in (1, 12, 384, 385, 1003, 1572, 2031, 2048, 2049)] == [
+    assert [length(n) for n in (1, 2, 3, 12, 384, 385, 1003, 1572, 2031, 2048, 2049)] == [
+        0,  # one of 2 rows padded to 384 hung the GPU: the convolution's state is read from before the call
+        0,
         *[384] * 3,
         512,
         1024,
@@ -192,3 +196,87 @@ def test_the_servers_are_v6s_with_the_runner_changed() -> None:
     for name, changed in expected.items():
         diff = _changes(getattr(v6, name), getattr(v7, name))
         assert diff == changed, (name, sorted(diff ^ changed))
+
+
+# ---- padded image calls in the real runner (V6's fake session and client, tests/test_vision_reuse.py) ----
+
+GARBAGE = -(10**9)  # what a padding row leaves in a cache position: never a frame's total
+
+
+def _padding_vision(session: Any) -> Any:
+    """V6's fake vision model whose image calls pad as `SpeedVisionModel.prefill` does, to the length its `length`
+    picks (lengths 4, 6 and 8 of a chunk of 8, a convolution reach of 3): the rows past the call's own are stamped
+    GARBAGE, and the session's `padded_end` set past them (0: not padded)."""
+    from test_vision_reuse import FakeVision
+
+    from ugollm.vision_speed.model import SpeedVisionModel
+
+    class PaddingVision(FakeVision):  # type: ignore[misc]
+        lengths, reach, padding, room = (4, 6, 8), 3, True, None
+        length = SpeedVisionModel.length
+
+        def __init__(self, s: Any) -> None:
+            super().__init__(s)
+            self.slots = s.max_context
+            self.made: list[tuple[int, int, int, int, int | None]] = []  # (slot, rows, length, without room, room)
+
+        def prefill(self, tokens: Any, after: Any, rows: Any, mask: Any) -> Any:
+            s, n, room = self.session, len(tokens), self.room
+            self.room = None
+            free = self.length(n)
+            self.room = room
+            m = self.length(n)
+            self.made.append((s.pos, n, m, free, room))
+            out = super().prefill(tokens, after, rows, mask)
+            s.stamp[s.pos : s.pos + m - n] = GARBAGE
+            s.padded_end = s.pos - n + m if m else 0
+            return out
+
+    return PaddingVision(session)
+
+
+@pytest.fixture
+def padded(monkeypatch: pytest.MonkeyPatch) -> Any:
+    from test_vision_reuse import CHUNK, PAD, FakeSession
+
+    from ugollm.runner import upstream
+    from ugollm.vision_speed.runner import SpeedFlashVisionRunner
+
+    monkeypatch.setattr(upstream, "UpstreamSession", FakeSession)
+    r = SpeedFlashVisionRunner("fake.gguf", max_context=4096, chunk=CHUNK, checkpoints=4, checkpoint_every=16)
+    s = r.session
+    s.total = lambda: r.frame.total
+    r.vision, r.image_pad = _padding_vision(s), PAD
+    return r
+
+
+def test_padding_never_reaches_the_keys_a_jump_reuses(padded: Any) -> None:
+    """A conversation with an image, a side request that overwrites slots up to past the image's first, then the
+    conversation again: its image calls run again before the jump, padded only where the padding ends by the
+    jump's slot. The client checks after every call that every held position is the frame's: a padding row a jump
+    took over would show there. Over side requests of every length, some image calls before a jump are padded and
+    some held back by the jump's slot."""
+    import random
+
+    from test_vision_reuse import Client, _picture, _text
+
+    rng = random.Random(7)
+    c = Client(padded, rng)
+    system = _text(rng, 24)
+    seen = {"before a jump": 0, "padded": 0, "held back": 0}
+    for side in range(26, 64):
+        padded.forget()
+        talk = system + _text(rng, 16) + c.image(_picture(f"s{side}", 1, 5)) + _text(rng, 30)
+        reply = c.send(talk)
+        c.send(system + _text(rng, side - len(system)), decode=1)  # overwrites slots 24 .. side
+        made = padded.vision.made
+        before = len(made)
+        c.send(talk + reply + _text(rng, 6))
+        for at, n, m, free, room in made[before:]:
+            if room is None:
+                continue
+            assert m == 0 or at + m <= room, (at, n, m, room)
+            seen["before a jump"] += 1
+            seen["padded"] += m > n
+            seen["held back"] += free > n and m != free
+    assert seen["padded"] and seen["held back"], seen

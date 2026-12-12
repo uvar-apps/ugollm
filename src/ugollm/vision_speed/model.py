@@ -14,7 +14,7 @@ A call here runs in the shortest fixed-length program that takes it, padded as a
 up to `padded_end`, which the runner records (`ugollm.vision_speed.runner.Speeding`), and the logits and the hidden
 kept for the first draft are the last real row's. A call pads only up to `room`, which the runner sets to the slot
 of the next checkpoint the prompt jumps to: the keys there are reused. Where no length fits, the call runs in the
-base class's program.
+base class's program, as does a call of fewer rows than the DeltaNet convolution's reach (`length`).
 
 Each program's intermediates are one arena of its own (tinygrad's memory plan), 0.43 GiB for 384 rows to 2.24 GiB
 for 2,048 on Qwen4-35B-A3B: 12.0 GiB for the ten fixed lengths, 14.2 GiB with the symbolic program's. The image
@@ -141,6 +141,9 @@ class SpeedVisionModel(VisionModel):
             self._v_real[n] = UOp.variable(f"image_real_{n}", 1, n)
         self._v_pos_fixed = UOp.variable("start_pos_0", 0, session.max_context - 1)  # as the session's own have it
         self.room: int | None = None  # set by the runner: the slot a padded call's rows must end by
+        # the fewest rows a padded call takes: the DeltaNet convolution's reach (its inputs before the current one)
+        reaches = [int(b.ssm_conv_kernel) - 1 for b in session.model.blk if hasattr(b, "ssm_conv_kernel")]
+        self.reach = max([1, *reaches])
         self.padding = True  # False: every call through the symbolic program (the base class's warm-up)
         t = self.tile
         self._v_lo = UOp.variable("vision_rotate_at", 0, self.slots - t)
@@ -200,10 +203,17 @@ class SpeedVisionModel(VisionModel):
 
     def length(self, n: int) -> int:
         """The fixed length a call of `n` rows at the session's position runs at: the shortest that takes it and
-        ends by `room` and within the caches; 0: none (the symbolic program)."""
+        ends by `room` and within the caches; 0: none (the symbolic program), also for a call of fewer rows than
+        `reach`.
+
+        The padded DeltaNet kernels keep the convolution's state from the call's last `reach` real rows
+        (`ugollm.tg.kernels.deltafuse.prefill`, which reads the call's rows only): a call of fewer rows would need
+        the inputs before it. An image call of 2 rows padded to 384 hung the GPU (section 22)."""
         s = self.session
+        if not self.padding or n < self.reach:
+            return 0
         limit = min(s.max_context, self.slots, s.max_context if self.room is None else self.room)
-        fits = [m for m in self.lengths if m >= n and s.pos + m <= limit] if self.padding else []
+        fits = [m for m in self.lengths if m >= n and s.pos + m <= limit]
         return min(fits) if fits else 0
 
     def prefill(self, tokens: np.ndarray, after: np.ndarray, rows: np.ndarray, mask: np.ndarray) -> np.ndarray:
