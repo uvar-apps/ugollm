@@ -7,6 +7,8 @@ For each image, three passes:
 - **fed:** each kept layer (and the head) run from the reference's own input, so each shows its own rounding only;
 - **timed:** whole encodes, the first (which builds the programs, if the image is the first) apart.
 
+`--fused` runs step V7's encoder (`ugollm.vision_speed.encoder`), its attention one kernel per block of queries.
+
 Each comparison gives the relative RMS error over the whole stage (`rel`), the same after a per-row normalisation
 (`norm`, which keeps the residual's few very large channels from hiding the rest) and the largest |difference| over
 the stage's RMS (`max`).
@@ -131,6 +133,7 @@ def main() -> int:
     ap.add_argument("--control", choices=["swap_xy"])
     ap.add_argument("--phases", action="store_true", help="time each program kind apart")
     ap.add_argument("--keys", help="keys per attention step, largest first (comma-separated), instead of the default")
+    ap.add_argument("--fused", action="store_true", help="V7's encoder: attention fused (ugollm.vision_speed.encoder)")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
@@ -160,7 +163,12 @@ def main() -> int:
     t0 = time.time()
     if args.keys:
         venc.KEYS = tuple(int(k) for k in args.keys.split(","))
-    enc = venc.Encoder(m)
+    if args.fused:
+        from ugollm.vision_speed import encoder as fused
+
+        enc: Any = fused.Encoder(m)
+    else:
+        enc = venc.Encoder(m)
     from tinygrad.helpers import GlobalCounters
 
     reserved = enc.state_bytes(enc.max_patches)
@@ -175,6 +183,7 @@ def main() -> int:
     results: dict[str, Any] = {
         "family": args.family,
         "jitbeam": os.environ.get("JITBEAM", ""),
+        "fused": args.fused,
         "max_patches": enc.max_patches,
         "state_reserved": reserved,
         "loaded_bytes": GlobalCounters.mem_used,
