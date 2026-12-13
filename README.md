@@ -364,6 +364,13 @@ print(reply.choices[0].message.content)
   sessions kept. See docs/04-qwen3.8-flash-next.md, section 16. A KFD call the kernel driver answers with EAGAIN or
   EINTR is made again for up to 2 s (`ugollm.kfd_retry`, logged as `ugollm.kfd`): on kernel 7.2, mapping host
   memory sometimes returns EAGAIN, and a load that failed on it used to rebuild the programs for 15 minutes.
+- Building ahead of time under llama-swap: in a checkout, `uv run --with pyyaml tools/prebuild.py` starts each
+  `ugollm serve` entry of llama-swap's config (`~/.config/llama-swap/config.yaml`, or `--config FILE`) by hand and
+  stops it once it is ready, so that llama-swap's starts load the programs instead of building them for longer than
+  its `healthCheckTimeout`. It builds one set at a time: each entry first without `--sessions`, `--batch-verify` and
+  `--mmproj`, then with them in turn. Each start runs under `tools/guard.sh`, which refuses to start while a model
+  holds the GPU and stops the start if free memory runs low. Entry names pick some; `--dry-run` lists the starts.
+  Run it with llama-swap idle, after an update of ugollm or tinygrad.
 - Stopping: on SIGTERM, also when a service manager sends it to the whole process group as llama-swap does, the
   server ends its running requests as cancelled, kills tinygrad's compile worker processes and ends at once
   (`ugollm.server.shutdown`). A signal to the group used to kill those workers while one held their pool's lock, and

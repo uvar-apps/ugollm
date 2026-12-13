@@ -226,7 +226,11 @@ Watch these:
   once. V7's runs used `FLOOR_GIB=5` on Flash-Next and 10 on Qwen4; their builds kept at least 7.3 GiB free on
   Flash-Next.
 - **llama-swap:** its default health-check timeout (120 s) is shorter than a first start. Build the programs by hand
-  first, and use `healthCheckTimeout: 600` (example in `site/guide.html`).
+  first, and use `healthCheckTimeout: 600` (example in `site/guide.html`). `tools/prebuild.py` does it from
+  llama-swap's own config: each `ugollm serve` entry, one set at a time in the order above, under the guard, stopped
+  once ready (run it with `uv run --with pyyaml`; `--dry-run` lists the starts). It takes the entry's command and
+  `env` and leaves out this shell's `UGOLLM_*`, `BEAM*`, `DEV`, `PYTHONPATH` and similar, which would key the
+  programs differently from llama-swap's starts.
 
 For any server started for a test, set `UGOLLM_PROGRAM_CACHE` to a scratch directory. A program directory keeps only
 the 4 most recently used sets (`KEPT` in `ugollm.tg.programs`) and silently deletes the rest, so a test server can

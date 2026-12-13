@@ -298,7 +298,9 @@ models:
       <ul class="plain">
         <li>Start each model once by hand first: the first start compiles for 25 to 45 minutes. Later starts
           take 1 to 4 minutes, longer than llama-swap's default health-check timeout of 120 s, hence
-          <code>healthCheckTimeout</code>.</li>
+          <code>healthCheckTimeout</code>. In a checkout, <code>uv run --with pyyaml tools/prebuild.py</code>
+          does those first starts from llama-swap's own config, one set at a time, and stops each once it is
+          ready.</li>
         <li>On SIGTERM, also when it is sent to the whole process group as llama-swap does, the server ends its
           running requests as cancelled, stops tinygrad's compile workers and exits at once, freeing its memory
           for the next model.</li>
