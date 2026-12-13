@@ -8,8 +8,9 @@ For a coding agent, or a person, taking over ugollm, possibly on another machine
 3. [README.md](README.md): what ugollm does, its flags and its measured numbers;
 4. the design notes in `docs/`, as a task needs them (section 9 says which are current).
 
-Written on 2026-12-10, at version 2.1. The paths, flags, variables, commands and tests named here were checked
-against the tree at that date. The lessons in sections 5 to 7 come from the project's history and are not all
+Written on 2026-12-10, at version 2.1, and brought up to date on 2026-12-13 for vision (docs/08, built after
+`phase-2.1`). The paths, flags, variables, commands and tests named here were checked against the tree at those
+dates. The lessons in sections 5 to 7 come from the project's history and are not all
 written up in `docs/`. Numbers carry their date and source: re-measure before relying on one.
 
 ## 1. Where the project stands
@@ -49,6 +50,9 @@ Q6_K, BF16 and so on) keep their kernels but get no new work.
   - Qwen4 at 1M positions.
 - **Start-up:** compiled programs are saved after the first start and loaded at later ones (`ugollm.tg.programs`).
 - **Qwen4-35B-A3B:** on code of its own (`src/ugollm/qwen4`), so that nothing Flash-Next runs changed for it.
+- **Vision:** `ugollm serve --mmproj FILE` takes images on both models, with one session or at the production
+  flags (`--sessions N --batch-verify`), conversations resuming past their images (docs/08, steps V0 to V8; the
+  README's Images section). Built after `phase-2.1`.
 - **Reliability:**
   - a clean exit when a service manager stops the whole process group (`ugollm.server.shutdown`);
   - a retry of KFD ioctls that fail with EAGAIN (`ugollm.kfd_retry`).
@@ -57,7 +61,6 @@ Q6_K, BF16 and so on) keep their kernels but get no new work.
 **Not built:** phase 5's platform features in `docs/03-implementation-plan.md`:
 - structured output;
 - `/v1/responses`, `n > 1`;
-- vision input;
 - several models in one process.
 
 The phase 2 plan items 2a to 2c there were replaced by docs/07's route and are history.
@@ -83,6 +86,10 @@ medians, from the docs named:
 - **Flash-Next prefill:** about 16% behind on code: a 2,048-row call at 16k takes about 1,544 ms against Gufo's
   estimated 1,300 (docs/04 section 15, 2026-12-02).
 - **Flash-Next first token:** on the same replay, median 0.83 s against 0.63 s (docs/04 section 15).
+- **Images, first token of one image request** (Gufo 616aafff, the same requests, 2026-12-12, docs/08 section
+  22.5): Qwen4 `UD-Q4_K_XL` level in total (129.7 s against 130.3 s over 20 requests) but behind per request
+  (median 3.81 s against 3.39 s), ahead only on the largest image; Flash-Next behind at every size (median 5.14 s
+  against 4.42 s).
 
 ## 2. Setting up a machine
 
@@ -110,8 +117,8 @@ venv.
   - [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer;
   - git, curl;
   - for the optional reference llama.cpp: cmake and a C++ compiler.
-- **Disk:** about 200 GiB for the three model files plus the MTP GGUF; 88 GiB more for the out-of-scope
-  `UD-IQ4_XS`, more if you keep the 27B.
+- **Disk:** about 200 GiB for the three model files plus the MTP GGUF and the two mmproj files; 88 GiB more for
+  the out-of-scope `UD-IQ4_XS`, more if you keep the 27B.
 
 ### 2.2 Install
 
@@ -134,24 +141,28 @@ so keep names unique. Pass the first shard of a multi-part file. The layout used
 | `Qwen3.8-Flash-Next/MTP/` | `mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf` | same repository, folder `MTP` | 2.6 GiB |
 | `Qwen4-35B-A3B-GGUF/UD-Q4_K_XL/` | `Qwen4-35B-A3B-UD-Q4_K_XL-0000{1,2}-of-00002.gguf` | `unsloth/Qwen4-35B-A3B-GGUF`, folder `UD-Q4_K_XL` | 34 GiB |
 | `Qwen4-35B-A3B-GGUF/UD-Q8_K_XL/` | `Qwen4-35B-A3B-UD-Q8_K_XL-0000{1,2}-of-00002.gguf` | same repository, folder `UD-Q8_K_XL` | 59 GiB |
+| `Qwen3.8-Flash-Next/` | `mmproj-BF16.gguf`, the vision encoder (`--mmproj`) | `unsloth/Qwen3.8-Flash-Next-GGUF`, top folder | 0.85 GiB |
+| `Qwen4-35B-A3B-GGUF/` | `mmproj-BF16.gguf`, Qwen4's own | `unsloth/Qwen4-35B-A3B-GGUF`, top folder | 0.84 GiB |
 | `Qwen3.5-0.8B-GGUF/` | the development model, Q8_0 and UD-Q4_K_XL | `tools/fetch_dev_models.sh` | 1.4 GB |
 
 `UD-IQ4_XS` is out of scope since 2026-12-10: download it only to serve it.
 
 `ugollm serve` finds Flash-Next's MTP file next to the model, in the directory above it, or in an `MTP` directory
-of either (`--mtp` names one). Qwen4's MTP block is inside its main file. The DFlash2 drafter for Flash-Next
+of either (`--mtp` names one). Qwen4's MTP block is inside its main file. `--mmproj` takes a path, never a bare
+name: both mmproj files are called `mmproj-BF16.gguf`, and each fits only its own model. The F16 and F32 files
+beside them were never tested. The DFlash2 drafter for Flash-Next
 (`incoai/Qwen3.8-Flash-Next-DFlash2-GGUF`) is optional and slower than MTP.
 
 One way to download, with Hugging Face's own command-line tool: one `--include` per pattern, and `--dry-run` lists
-the files first. On 2026-12-10 these came to 207.8 GB and 98.5 GB. The first command includes `UD-IQ4_XS`; drop
-`--include "UD-IQ4_XS/*"` to skip it.
+the files first. On 2026-12-10 these came to 207.8 GB and 98.5 GB, without the mmproj files (0.9 GB each). The
+first command includes `UD-IQ4_XS`; drop `--include "UD-IQ4_XS/*"` to skip it.
 
 ```bash
-uvx --from huggingface_hub hf download unsloth/Qwen3.8-Flash-Next-GGUF --include "UD-Q4_K_XL/*" --include "UD-IQ4_XS/*" --include "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf" --local-dir ~/.cache/models/Qwen3.8-Flash-Next
+uvx --from huggingface_hub hf download unsloth/Qwen3.8-Flash-Next-GGUF --include "UD-Q4_K_XL/*" --include "UD-IQ4_XS/*" --include "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf" --include "mmproj-BF16.gguf" --local-dir ~/.cache/models/Qwen3.8-Flash-Next
 ```
 
 ```bash
-uvx --from huggingface_hub hf download unsloth/Qwen4-35B-A3B-GGUF --include "UD-Q4_K_XL/*" --include "UD-Q8_K_XL/*" --local-dir ~/.cache/models/Qwen4-35B-A3B-GGUF
+uvx --from huggingface_hub hf download unsloth/Qwen4-35B-A3B-GGUF --include "UD-Q4_K_XL/*" --include "UD-Q8_K_XL/*" --include "mmproj-BF16.gguf" --local-dir ~/.cache/models/Qwen4-35B-A3B-GGUF
 ```
 
 Check each shard's sha256 against the repository's file list: an interrupted download once left stale
@@ -207,6 +218,12 @@ Watch these:
   - then start it with `--sessions 4 --batch-verify`. 8 sessions don't fit;
   - its build has gone down to 8.4 GiB free, so pass `FLOOR_GIB=5` to the guard.
 - **Qwen4 `UD-Q8_K_XL`:** about 93 GiB in use at its full context.
+- **With `--mmproj`:** start the same flags without it first, so the model's sets exist: every build of the vision
+  set so far ran on a start that loaded the model's sets, and a start that builds both was not tried. The first
+  `--mmproj` start then builds the vision set, 9.4 to 10.7 minutes per file (docs/08 section 22.3). That start holds 3.9 GiB
+  more host memory on Flash-Next until the server stops (106,620 positions instead of about 240,000): restart it
+  once. V7's runs used `FLOOR_GIB=5` on Flash-Next and 10 on Qwen4; their builds kept at least 7.3 GiB free on
+  Flash-Next.
 - **llama-swap:** its default health-check timeout (120 s) is shorter than a first start. Build the programs by hand
   first, and use `healthCheckTimeout: 600` (example in `site/guide.html`).
 
@@ -325,7 +342,37 @@ were identical.
 - **Also check:** both logs must say `programs loaded from` the scratch directory. A change whose server builds its
   programs instead has touched keyed sources (section 4.2). Read the log's `not loaded:` note to tell which.
 
-### 3.4 Speed claims
+### 3.4 Vision changes
+
+A change to what an `--mmproj` server runs is checked on each of the three files, at the production flags and with
+one session, on a scratch copy of the program directory: for Qwen4 a copy of `programs-qwen4`, for Flash-Next of
+`programs`, as in 3.3. The model's own sets must load from it; the vision set is built in its `vision` folder by
+the first run. This is the form V7 ran (2026-12-12), with full paths to the model files:
+
+```bash
+DEV=KFD+AMD FLOOR_GIB=10 tools/guard.sh $SCRATCH/q4.log -- uv run python tools/vision_check.py Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --program-cache $SCRATCH/programs --out $SCRATCH/q4.json --sessions 8 --speed refs state bitwise reuse resume beside
+```
+
+- **The checks** (`tools/vision_check.py`, its docstring has each one and its gate): the references against
+  llama.cpp v1.1.1 (`tests/golden/vision`), the state after an image against llama.cpp's own positions (docs/08
+  decision 8), a text call through the image program bit for bit, reuse, resuming from checkpoints (decision 10,
+  the jump case gated on its load by decision 12), and image calls between batched cycles (`beside`, with
+  `--sessions` only). `--sessions 4` on Flash-Next; leave `--sessions` out for one session; `--mmproj` when the
+  file is not `mmproj-BF16.gguf` beside the model's folder.
+- **Times:** the six checks took 4.8 minutes on Qwen4 `UD-Q4_K_XL` with its vision set built, 14 and 18 minutes
+  on the other two files, whose runs built it; resume alone 4 to 6.5 minutes.
+- **The proofs:**
+  1. the replay of 3.3 without `--mmproj`, IDENTICAL to main's: every `--mmproj` server goes through
+     `server/serve.py`'s one dispatch, so only that file is shared;
+  2. the same replay on an `--mmproj` server with image conversations sent beside it, IDENTICAL to main's lines.
+     Every request beside it must ask for `max_tokens` 1, later turns too: requests that decode beside the replay
+     take batched cycles with it and may change its text (docs/07, decision 3). The driver of those conversations
+     was a scratch script, not in `tools/` (docs/08 sections 20.4 and 21.5 describe it).
+- **Timing:** `tools/vision_bench.py --base-url URL` against a server at the production flags, after one
+  unmeasured request; `--text` gives the control without images. Compare per-request medians by image size.
+- **No GPU test covers vision.** The CPU suite runs the vision tests against fakes (`tests/test_vision_*.py`).
+
+### 3.5 Speed claims
 
 Decide by whole-server wall clock on the maintainer's workload, an agent writing Python and Rust:
 - `tools/agent_bench.py`: one conversation;
@@ -361,6 +408,16 @@ Section 5 lists the traps.
     `qwen4_*` one.
   - Each switch (`--sessions`, `--batch`, `--batch-verify`) adds new files plus one dispatch in `server/serve.py`.
 - `kfd_retry.py`: retries KFD ioctls on EAGAIN, installed outside `tg/` so that it moves no program key.
+- Vision, one package per step of docs/08, each copying what must differ from the step before and changing none of
+  its files:
+  - `vision/` (V2, V3): image preparation (`image.py`, bit for bit llama.cpp's), the request handler
+    (`request.py`), the encoder, the frame of rotary positions (`frame.py`), and Qwen4's one-session runner;
+  - `vision_flash/` (V4): Flash-Next, one session;
+  - `vision_sessions/` (V5): `--sessions N --batch-verify`, with the encoder's memory admitted against what is free;
+  - `vision_reuse/` (V6): prompts resuming from checkpoints with images held;
+  - `vision_speed/` (V7): the fused encoder attention and image calls at fixed lengths. `server/serve.py` sends
+    every `--mmproj` server here, in every mode.
+  They live outside `vision/` because the vision set's key hashes that whole tree (4.2).
 - `oracle/`: reference records and the llama.cpp comparison.
 - `bench/`: the benchmark harness. `weights/`: GGUF lookup. `device.py`: device choice, set before tinygrad is
   imported.
@@ -398,6 +455,11 @@ What follows:
 - **The warm-up must run every program the server can choose.** A start that loads programs never saves new ones, so
   a program first chosen by data would be built again at every start.
 - **When a start rebuilds unexpectedly,** read the `not loaded:` note in its log before suspecting the sources.
+- **The vision set** (the `vision` folder of the program directory) is keyed by the session's key, the hashes of
+  `src/ugollm/vision` and `src/ugollm/vision_speed`, and the image calls' lengths. An edit to either tree, even a
+  comment, rebuilds every file's vision set at its next `--mmproj` start, about 10 minutes each; the model's own
+  sets still load. That is why `ugollm.vision.serve`'s outdated texts ("Flash-Next comes next") stay (docs/08
+  section 19.7).
 
 ### 4.3 tinygrad
 
@@ -476,13 +538,25 @@ Each is listed with where its details are.
 9. **PyPI** waits for tinygrad's next release (section 7).
 10. **The website's social preview image** (`site/img/og.png`) must be uploaded by hand: GitHub repository Settings,
     General, Social preview. There is no API for it.
-11. **Vision** (images through the mmproj files) is planned in `docs/08-vision.md`, steps V0 to V8. The maintainer
-    asked for the plan on 2026-12-10 and answered its ten decisions by 2026-12-12 (section 7 below). V0 to V6 are
-    done (docs/08 sections 15–21, not pushed): `ugollm serve --mmproj` takes images on Qwen4-35B-A3B and
-    Flash-Next, with one session (`ugollm.vision`, `ugollm.vision_flash`) and at the production flags
-    (`ugollm.vision_sessions`). Every `--mmproj` server goes through `ugollm.vision_reuse`, whose prompts resume from
-    checkpoints with images held (V6). The README does not cover vision yet (V8).
-    Structured output and other new phases are not started: ask before starting one.
+11. **Vision** is built (docs/08, steps V0 to V8, 2026-12-10 to 13; the README's Images section). What it leaves
+    (docs/08 sections 22.8 and 23):
+    - **the engine's call plan around an image:** a short text call before and after each image's stretch (0.15 to
+      0.3 s each), the split of a stretch at multiples of 2,048, and on Flash-Next the 1- or 2-row call that ends a
+      4,096-token image's stretch, which runs through the slow symbolic program (about 0.8 s);
+    - **an encode holds up every session** (13.0 s for 8,160 tokens on Qwen4); splitting encodes and an embedding
+      cache were left out (decision 11);
+    - **Gufo is ahead per request** on small images on both models and at every size on Flash-Next, cause not
+      traced;
+    - **the first `--mmproj` start** holds 3.9 GiB more on Flash-Next until the server stops;
+    - **the padding's bound at a pending jump** is proven on the CPU only (`tests/test_vision_speed.py`): no GPU
+      check ran an image call with a jump pending;
+    - **positions below the native context** with `--mmproj` on Flash-Next `UD-Q4_K_XL` and Qwen4 `UD-Q8_K_XL`
+      (accepted, decision 9);
+    - **outdated texts:** `ugollm.vision.serve`'s (4.2), and the `--mmproj` help in `server/serve.py`, which still
+      says Qwen4-35B-A3B and one session;
+    - **no tool for the second proof of 3.4:** the conversations sent beside the replay came from a scratch script
+      that is not in `tools/`.
+12. **New phases** (structured output and the rest of phase 5) are not started: ask before starting one.
 
 ## 7. Decisions already made: don't re-propose these
 
@@ -523,7 +597,10 @@ Each is listed with where its details are.
     documented, no arena sharing (docs/08, decision 9, 2026-12-12);
   - V6's "the same output as a cold run, within the gate" is V3's reference gate for each variant. On Flash-Next an
     edit before an image can flip a near-tie first token that the cold run keeps; starting over instead of turning
-    keys back is not built (docs/08, decision 10, 2026-12-12).
+    keys back is not built (docs/08, decision 10, 2026-12-12);
+  - no embedding cache and no splitting of encodes (decision 11, 2026-12-12);
+  - a resumed prompt that jumps to a checkpoint passes when what the load puts in place is a cold run's bit for bit
+    and the top token agrees; its KL is reported, not gated (decision 12, 2026-12-12).
 
 ## 8. Releases, the website and GitHub
 
@@ -544,9 +621,8 @@ Each is listed with where its details are.
 ## 9. Documents
 
 - **Current:** README.md (user documentation and current numbers); this file; AGENTS.md; `tools/site/README.md`.
-- **Plan:** docs/08 (vision): analysis, design, steps V0–V8 and its decisions, all answered; V0–V6 done.
-- **Dated logs:** docs/04 (Flash-Next), docs/05 (Qwen4), docs/06 (Qwen4's own code) and docs/07 (concurrent
-  requests).
+- **Dated logs:** docs/04 (Flash-Next), docs/05 (Qwen4), docs/06 (Qwen4's own code), docs/07 (concurrent
+  requests) and docs/08 (vision: analysis, design, steps V0–V8, their decisions and results).
   - Each step's section is dated, and later sections supersede earlier numbers.
   - Their "decisions wanted" and "open questions" sections record what was asked at the time; section 7 above says
     what was decided.
