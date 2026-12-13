@@ -23,7 +23,7 @@
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="./">ugollm <small>Rev 2.1</small></a>
+  <a class="brand" href="./">ugollm <small>Rev 2.2</small></a>
   <ul class="nav">
     <li><a href="./">Home</a></li>
     <li><a href="guide.html" aria-current="page">Guide</a></li>
@@ -35,7 +35,7 @@
 <main>
 <div class="wrap">
   <section class="pagehead">
-    <span class="eyebrow rise">Guide · ugollm 2.1</span>
+    <span class="eyebrow rise">Guide · ugollm 2.2</span>
     <h1 class="rise d1">Install, serve, connect.</h1>
     <p class="lede rise d2">From an empty machine to an OpenAI endpoint: what to install, what the first start does,
       which flags matter, and how to run ugollm behind a model switcher.</p>
@@ -68,7 +68,7 @@
         checkout:</p>
       <div class="code">
         <div class="code-head"><span>Shell</span><button type="button">Copy</button></div>
-<pre><code><span class="p">$ </span>uv tool install git+https://github.com/uvar-apps/ugollm@phase-2.1</code></pre>
+<pre><code><span class="p">$ </span>uv tool install git+https://github.com/uvar-apps/ugollm@phase-2.2</code></pre>
       </div>
       <p class="note">uv keeps tinygrad at the pinned commit there too, and takes the newest allowed versions of the
         other packages rather than those in <code>uv.lock</code>. The same line with a newer tag and
@@ -211,8 +211,8 @@ stream = client.chat.completions.create(
     <div class="body">
       <h2>Images</h2>
       <p>Give the server the model's own vision encoder with <code>--mmproj</code>: <code>mmproj-BF16.gguf</code>,
-        at the top of the model's Hugging Face repository. Both models' files have that name, so give its path. On
-        <code>main</code>, after release 2.1.</p>
+        at the top of the model's Hugging Face repository. Both models' files have that name, so give its path. Since
+        release 2.2.</p>
       <div class="code">
         <div class="code-head"><span>Shell</span><button type="button">Copy</button></div>
 <pre><code><span class="p">$ </span>uv run ugollm serve Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --sessions 8 --batch-verify \
@@ -329,7 +329,7 @@ models:
 </main>
 <footer class="foot">
   <div class="wrap">
-    <span>ugollm 2.1 · <a href="https://github.com/uvar-apps/ugollm/releases/tag/phase-2.1">phase-2.1</a> · formerly tinyllm</span>
+    <span>ugollm 2.2 · <a href="https://github.com/uvar-apps/ugollm/releases/tag/phase-2.2">phase-2.2</a> · formerly tinyllm</span>
     <span>MIT License · © 2026 uvar-apps · <a href="https://github.com/uvar-apps/ugollm">GitHub</a></span>
   </div>
 </footer>

@@ -83,7 +83,7 @@ uv run ugollm serve Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --sessions 8 --
 Or, without a checkout, install only the command with uv and run `ugollm serve` with the same arguments:
 
 ```bash
-uv tool install git+https://github.com/uvar-apps/ugollm@phase-2.1
+uv tool install git+https://github.com/uvar-apps/ugollm@phase-2.2
 ```
 
 uv keeps tinygrad at the commit ugollm is pinned to, and takes the newest allowed versions of the other packages
@@ -98,7 +98,7 @@ starts load them and are ready in 1 to 4 minutes, most of it reading the model f
 `ugollm serve` answers OpenAI's chat and completions APIs, with streaming, reasoning, tool calls, stop strings,
 seeds and logprobs, and with `--mmproj` images. Built so far: the single-stream server (phase 1), concurrent
 requests (phase 2, docs/07-concurrent-requests.md), MTP speculative decoding (from phase 3) and images
-(docs/08-vision.md, after `phase-2.1`). Below it sit the tools every phase is
+(docs/08-vision.md, since `phase-2.2`). Below it sit the tools every phase is
 measured against: model inspection, a benchmark harness with recorded baselines, and an oracle harness that checks
 outputs against tinygrad's own engine and against llama.cpp.
 
@@ -380,8 +380,7 @@ compares speculative and plain decoding on a model.
 ## Images
 
 `--mmproj FILE` gives the server the model's vision encoder, and chat requests can then carry images, on
-Qwen4-35B-A3B and Qwen3.8-Flash-Next (docs/08-vision.md). Built after the `phase-2.1` release: use a checkout of
-`main`.
+Qwen4-35B-A3B and Qwen3.8-Flash-Next (docs/08-vision.md), since the `phase-2.2` release.
 
 ```bash
 uv run ugollm serve Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --sessions 8 --batch-verify --mmproj ~/.cache/models/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf --port 8000

@@ -8,8 +8,8 @@ For a coding agent, or a person, taking over ugollm, possibly on another machine
 3. [README.md](README.md): what ugollm does, its flags and its measured numbers;
 4. the design notes in `docs/`, as a task needs them (section 9 says which are current).
 
-Written on 2026-12-10, at version 2.1, and brought up to date on 2026-12-13 for vision (docs/08, built after
-`phase-2.1`). The paths, flags, variables, commands and tests named here were checked against the tree at those
+Written on 2026-12-10, at version 2.1, and brought up to date on 2026-12-13 for vision (docs/08, version
+2.2). The paths, flags, variables, commands and tests named here were checked against the tree at those
 dates. The lessons in sections 5 to 7 come from the project's history and are not all
 written up in `docs/`. Numbers carry their date and source: re-measure before relying on one.
 
@@ -52,7 +52,7 @@ Q6_K, BF16 and so on) keep their kernels but get no new work.
 - **Qwen4-35B-A3B:** on code of its own (`src/ugollm/qwen4`), so that nothing Flash-Next runs changed for it.
 - **Vision:** `ugollm serve --mmproj FILE` takes images on both models, with one session or at the production
   flags (`--sessions N --batch-verify`), conversations resuming past their images (docs/08, steps V0 to V8; the
-  README's Images section). Built after `phase-2.1`.
+  README's Images section). Released in `phase-2.2`.
 - **Reliability:**
   - a clean exit when a service manager stops the whole process group (`ugollm.server.shutdown`);
   - a retry of KFD ioctls that fail with EAGAIN (`ugollm.kfd_retry`).
@@ -65,10 +65,11 @@ Q6_K, BF16 and so on) keep their kernels but get no new work.
 
 The phase 2 plan items 2a to 2c there were replaced by docs/07's route and are history.
 
-**Releases:** the version equals the release tag. `phase-2.1` is version 2.1: the rename from tinyllm, the MIT
-license, the README's numbers for all four files, the website and the clean stops. `phase-2` is concurrent requests.
-`phase-4i` is Qwen4. This handoff (this file, AGENTS.md, CLAUDE.md, `tools/guard.sh`, `tools/compare_lines.py`)
-came after `phase-2.1`. ugollm is not on PyPI: see section 7.
+**Releases:** the version equals the release tag. `phase-2.2` is version 2.2: images through the models' vision
+encoders (docs/08), and the scope narrowed to three files. `phase-2.1` is version 2.1: the rename from tinyllm, the
+MIT license, the README's numbers for all four files, the website, the clean stops and this handoff (this file,
+AGENTS.md, CLAUDE.md, `tools/guard.sh`, `tools/compare_lines.py`). `phase-2` is concurrent requests. `phase-4i` is
+Qwen4. ugollm is not on PyPI: see section 7.
 
 **Speed:** the README's tables are current (2026-12-10). Single stream on an agent replay: Qwen4 `UD-Q4_K_XL` 80.1
 tok/s decode, 2,135 tok/s prefill; Flash-Next about 57 tok/s on both files. With 8 requests at once, Qwen4

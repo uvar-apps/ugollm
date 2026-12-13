@@ -15,7 +15,7 @@ Newsreader) load from Google Fonts; nothing else comes from outside.
 | `site/img/og.png` | Social preview card, 1200 × 630, rendered from `tools/site/og-card.html` |
 
 Every number on the site comes from the README, which cites the documents it was measured in. When a
-measurement in the README changes, change it here too. The version (`Rev 2.1`, `phase-2.1`, `softwareVersion`)
+measurement in the README changes, change it here too. The version (`Rev 2.2`, `phase-2.2`, `softwareVersion`)
 follows the release: `tests/test_version.py` fails while any page shows another.
 
 ## Checks

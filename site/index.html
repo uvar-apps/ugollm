@@ -26,7 +26,7 @@
   "programmingLanguage": "Python",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Linux",
-  "softwareVersion": "2.1",
+  "softwareVersion": "2.2",
   "license": "https://spdx.org/licenses/MIT.html",
   "copyrightYear": 2026,
   "image": "https://uvar-apps.github.io/ugollm/img/og.png",
@@ -43,7 +43,7 @@
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="./">ugollm <small>Rev 2.1</small></a>
+  <a class="brand" href="./">ugollm <small>Rev 2.2</small></a>
   <ul class="nav">
     <li><a href="./" aria-current="page">Home</a></li>
     <li><a href="guide.html">Guide</a></li>
@@ -54,7 +54,7 @@
 </header>
 <div class="strip" aria-hidden="true">
   <span>Datasheet <b>ugollm</b></span>
-  <span>Rev <b>2.1</b> · tag <b>phase-2.1</b></span>
+  <span>Rev <b>2.2</b> · tag <b>phase-2.2</b></span>
   <span>Target <b>gfx1151</b> · Linux</span>
   <span>Runtime <b>tinygrad</b>, pinned commit</span>
   <span>License <b>MIT</b></span>
@@ -155,7 +155,7 @@ print(reply.choices[0].message.content)</code></pre>
         pinned commit; run <code>ugollm serve</code> with the same arguments.</p>
       <div class="code">
         <div class="code-head"><span>Shell</span><button type="button">Copy</button></div>
-<pre><code><span class="p">$ </span>uv tool install git+https://github.com/uvar-apps/ugollm@phase-2.1</code></pre>
+<pre><code><span class="p">$ </span>uv tool install git+https://github.com/uvar-apps/ugollm@phase-2.2</code></pre>
       </div>
       <p class="note">This takes the newest allowed versions of the other packages rather than those in
         <code>uv.lock</code>; the same line with a newer tag and <code>--force</code> upgrades it. The tests,
@@ -231,8 +231,8 @@ print(reply.choices[0].message.content)</code></pre>
         <div class="cell" style="grid-column: 1 / -1"><span class="code-id">F-07 · Images</span><h3>Images in chat requests</h3>
           <p>With <code>--mmproj</code> and the model's own vision encoder, user messages carry PNG and JPEG images
             as <code>data:</code> URLs, on both models and at the production flags. A conversation's later turns
-            resume past its images, and the output is checked against llama.cpp on the same images. On
-            <code>main</code>, after release 2.1: <a href="guide.html#images">Images</a>.</p></div>
+            resume past its images, and the output is checked against llama.cpp on the same images. Since release
+            2.2: <a href="guide.html#images">Images</a>.</p></div>
       </div>
       <p class="note" style="margin-top:16px">Outputs are checked by an oracle harness against tinygrad's own
         engine and against llama.cpp running the same file, with stored reference records.</p>
@@ -306,7 +306,7 @@ print(reply.choices[0].message.content)</code></pre>
 </main>
 <footer class="foot">
   <div class="wrap">
-    <span>ugollm 2.1 · <a href="https://github.com/uvar-apps/ugollm/releases/tag/phase-2.1">phase-2.1</a> · formerly tinyllm</span>
+    <span>ugollm 2.2 · <a href="https://github.com/uvar-apps/ugollm/releases/tag/phase-2.2">phase-2.2</a> · formerly tinyllm</span>
     <span>MIT License · © 2026 uvar-apps · <a href="https://github.com/uvar-apps/ugollm">GitHub</a></span>
   </div>
 </footer>
