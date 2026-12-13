@@ -9,10 +9,11 @@ does not extend what a session holds resumes from a checkpoint with images held,
 gate is V3's reference gate for each variant, which every variant meets, two Flash-Next near ties further from the
 cold run than the rest (decision 10). V7 done on 2026-12-12 (section 22): the encoder's attention in one kernel
 per block of queries and image calls at the session's fixed lengths; an image request's first token comes 1.6 to
-2.0 times sooner than in V6, and Gufo's numbers on the same images are measured (decisions 11 and 12). Without
-`--mmproj` a server refuses media parts with a 400 (since V2).
+2.0 times sooner than in V6, and Gufo's numbers on the same images are measured (decisions 11 and 12). V8 done on
+2026-12-13 (section 23): the README, HANDOFF.md and the website cover images. Without `--mmproj` a server refuses
+media parts with a 400 (since V2).
 Sections 1–7 are the analysis, 8–9 the design, section 11 the steps (V0–V8), section 13 the decisions, sections
-15–22 the results.
+15–23 the results.
 
 Focus: Qwen4-35B-A3B `UD-Q4_K_XL` and `UD-Q8_K_XL`, and Qwen3.8-Flash-Next `UD-Q4_K_XL` (the user, 2026-12-10).
 Every step is done when all three files have passed its checks. Flash-Next `UD-IQ4_XS` is out of scope, like the
@@ -574,7 +575,7 @@ backed for the image (9.3).
 | V5. Sessions (done, section 20; decision 9) | The vision runner on `--sessions N --batch-verify` for both models. Admission counts image tokens. | An image request beside text requests: the text requests' lines equal those of the same run without the image request, as far as the decision of 2026-12-07 (docs/07, 8) allows. The image request's output equals V3's and V4's alone within the gate. First start at the production session counts under `FLOOR_GIB`. |
 | V6. Reuse (done, section 21; decision 10) | Identity ids through the engine, rotation back on reuse, a session taken over, checkpoints. | A second turn after an image runs only its new tokens. A turn that resumes from a checkpoint inside an image, or in the 3 tokens after it, gives the same output as a cold run, within the gate, with no second rotation. An edit before an image gives the same output as a cold run of the edited prompt, within the gate. A different image of the same size is never reused. |
 | V7. Speed (done, section 22; decisions 11 and 12) | Flash-style encoder attention if V1 calls for it. Embedding cache. Gufo's numbers on the same images, if a Gufo build is at hand. | Per-request medians stated beside totals, with dates and sources (rule 7). |
-| V8. Documents | README section, HANDOFF.md, website. | README covers `--mmproj` before any tag or push, and says that Flash-Next `UD-IQ4_XS` is no longer re-verified, and that with `--mmproj` the sessions' positions fall below the native context on Flash-Next and Qwen4 `UD-Q8_K_XL` (decision 9). |
+| V8. Documents (done, section 23) | README section, HANDOFF.md, website. | README covers `--mmproj` before any tag or push, and says that Flash-Next `UD-IQ4_XS` is no longer re-verified, and that with `--mmproj` the sessions' positions fall below the native context on Flash-Next and Qwen4 `UD-Q8_K_XL` (decision 9). |
 
 ## 12. Order and reasons
 
@@ -2717,3 +2718,68 @@ Both were left out of V7 by the maintainer on 2026-12-12 ("neither"), to be reco
 - **The padding's bound at a jump is proven on the CPU only:** no image call ran with a jump pending in the GPU
   checks (22.6).
 - **Not V7's:** the positions below the native context with `--mmproj` (decision 9).
+
+## 23. V8 results (2026-12-13)
+
+V8 is done: the README, HANDOFF.md and the website cover images. No code changed, so no program set moves. The
+numbers they give are V7's and V6's (sections 21 and 22). V7 had run its checks at the production session flags
+only, so V8 ran them with one session too, a mode the README documents (23.1).
+- **The README** has a section of its own, Images:
+  - how to start a server with `--mmproj` and send an image from the OpenAI SDK;
+  - the file (each model's own `mmproj-BF16.gguf`, given as a path), the modes and what `--mmproj` refuses;
+  - the requests (`data:` URLs of PNG or JPEG in user messages, the 400s), the sizes (64 to 16,384 tokens of
+    32×32 pixels), conversations resuming past their images and the Flash-Next near tie (21.4);
+  - the references against llama.cpp (22.6), the time to first token at four sizes beside Gufo's (22.4, 22.5),
+    with medians and totals and where the time goes;
+  - the first start's build and memory (22.3), and the positions below the native context on Flash-Next
+    `UD-Q4_K_XL` and Qwen4 `UD-Q8_K_XL` (decision 9, with V7's loaded starts: 237,579 to 241,503 and 928,071 to
+    933,631);
+  - the vision tools.
+
+  It says that Flash-Next `UD-IQ4_XS` and the 27B are no longer re-verified, that the 27B refuses `--mmproj`, and
+  that `UD-IQ4_XS` takes it but was never checked with images. Its introduction, its list of what is built and its
+  layout name images too.
+- **HANDOFF.md:** images in what is built, the comparison with Gufo, the mmproj files and their download, the
+  first `--mmproj` start (3.9 GiB more on Flash-Next until a restart), how to check a vision change (its section
+  3.4: `tools/vision_check.py`, the two proofs, `max_tokens` 1 beside the replay), the vision packages, the vision
+  set's key, what vision leaves (its item 11, from 22.8) and decisions 9 to 12.
+- **The website:** feature F-07 and the mmproj file on the home page, an Images section in the guide, Table 8 on
+  the performance page (each file's times with Gufo's in brackets). `tests/test_site.py` passes, and the pages
+  were looked at in headless Firefox at 1,280 and 390 pixels wide (`tools/site/shoot.sh`). The site is not
+  published: that takes a push and the hand-started workflow (HANDOFF.md, section 8).
+- **The release:** images are on `main` after `phase-2.1`, and the README and the site say so. Whether and when to
+  tag a release is the maintainer's to decide; `tests/test_version.py` ties the version to the tag.
+
+### 23.1 One session on V7's code
+
+V7's checks (22.6) all ran with `--sessions`. A server with `--mmproj` and one session runs V7's one-session runners
+(`Speeding` before V6's `ReuseVisionRunner` and `ReuseFlashVisionRunner`), which V6 had checked on its own code
+(21.3) but no GPU run had reached on V7's. `tools/vision_check.py --speed refs state bitwise reuse resume` without
+`--sessions`, 2026-12-13 09:22 to 09:36, on the code of 3671a96 (the tree held only these documents' edits), on the
+scratch program directories of 22.6. Each file loaded the vision set its sessions runs had built: the two modes
+share one key.
+
+| File | refs | state | bitwise | reuse | resume | Took |
+|---|---|---|---|---|---|---|
+| Qwen4 `UD-Q4_K_XL` | PASS: 110 of 112, mean \|Δlogprob\| 0.031 | PASS, the 4 controls fail | identical, symbolic and padded to 1,024 | identical; second turn KL 1.5e-6 | PASS; the jump's KL 6.3e-4 | 3.3 min |
+| Qwen4 `UD-Q8_K_XL` | PASS: 109 of 112, 0.020 | PASS, the controls fail | identical, both | identical; 1.9e-5 | PASS; 5.0e-3 | 3.6 min |
+| Flash-Next `UD-Q4_K_XL` | PASS: 110 of 112, 0.024 | PASS, the controls fail | identical, both | identical; 4.1e-4 | PASS; 5.3e-3 | 6.2 min |
+
+- **resume:** every variant passes on each file (the stretch end, inside an image, the text control, an edit, another
+  image, the jump, a takeover); the edit's controls (skipped, doubled) fail. Image calls: 110 on each Qwen4 file
+  and 118 on Flash-Next, 109 of them padded on each, none with a jump pending (as at the production flags, 22.6).
+- **Lowest free memory:** 38.9 GiB on `UD-Q4_K_XL`, 25.9 GiB on `UD-Q8_K_XL`, 12.2 GiB on Flash-Next.
+- **Not run with one session:** the proofs of section 8 (the dispatch is the same for every mode, 22.6) and the
+  bench.
+
+### 23.2 What V8 leaves
+
+- **Two outdated texts in code**, left because each is code a server runs:
+  - the `--mmproj` help in `server/serve.py` still says "Qwen4-35B-A3B, one session, at its native context in this
+    version" (V3's). That file runs in every server, so changing it needs the maintainer's approval (AGENTS.md,
+    rule 3). It moves no program key;
+  - `ugollm.vision.serve`'s module text and its refusal of other models (19.7). Editing them moves every vision
+    set's key: about 10 minutes of building per file at the next `--mmproj` start.
+- **What V7 left** (22.8) stands: the call plan around an image, the encode holding up every session, Gufo's lead
+  per request, the first start's memory, the padding's bound at a jump proven on the CPU only.
+
