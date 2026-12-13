@@ -44,6 +44,7 @@
       <li><a href="#first-start">First start</a></li>
       <li><a href="#flags">Flags</a></li>
       <li><a href="#clients">Clients</a></li>
+      <li><a href="#images">Images</a></li>
       <li><a href="#metrics">Metrics</a></li>
       <li><a href="#llama-swap">llama-swap</a></li>
       <li><a href="#commands">Other commands</a></li>
@@ -205,8 +206,61 @@ stream = client.chat.completions.create(
     </div>
   </section>
 
+  <section class="sec" id="images">
+    <div class="rail"><b>05</b>Images</div>
+    <div class="body">
+      <h2>Images</h2>
+      <p>Give the server the model's own vision encoder with <code>--mmproj</code>: <code>mmproj-BF16.gguf</code>,
+        at the top of the model's Hugging Face repository. Both models' files have that name, so give its path. On
+        <code>main</code>, after release 2.1.</p>
+      <div class="code">
+        <div class="code-head"><span>Shell</span><button type="button">Copy</button></div>
+<pre><code><span class="p">$ </span>uv run ugollm serve Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --sessions 8 --batch-verify \
+    --mmproj ~/.cache/models/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf --port 8000</code></pre>
+      </div>
+      <div class="code">
+        <div class="code-head"><span>Python</span><button type="button">Copy</button></div>
+<pre><code><span class="k">import</span> base64
+<span class="k">from</span> openai <span class="k">import</span> OpenAI
+
+client = OpenAI(base_url=<span class="s">"http://127.0.0.1:8000/v1"</span>, api_key=<span class="s">"none"</span>)
+<span class="k">with</span> open(<span class="s">"screenshot.png"</span>, <span class="s">"rb"</span>) <span class="k">as</span> f:
+    url = <span class="s">"data:image/png;base64,"</span> + base64.b64encode(f.read()).decode()
+content = [
+    {<span class="s">"type"</span>: <span class="s">"text"</span>, <span class="s">"text"</span>: <span class="s">"What does this screenshot show?"</span>},
+    {<span class="s">"type"</span>: <span class="s">"image_url"</span>, <span class="s">"image_url"</span>: {<span class="s">"url"</span>: url}},
+]
+reply = client.chat.completions.create(
+    model=<span class="s">"Qwen4-35B-A3B"</span>,
+    messages=[{<span class="s">"role"</span>: <span class="s">"user"</span>, <span class="s">"content"</span>: content}],
+)
+print(reply.choices[0].message.content)</code></pre>
+      </div>
+      <ul class="plain">
+        <li><b>Modes:</b> one session, or <code>--sessions N --batch-verify</code>. With <code>--mmproj</code> the
+          server refuses <code>--sessions</code> without <code>--batch-verify</code>, <code>--batch</code>,
+          <code>--draft-model</code>, <code>--yarn</code>, a context past the native one and
+          <code>--speculative 0</code>.</li>
+        <li><b>Requests:</b> <code>image_url</code> parts in user messages, each a base64 <code>data:</code> URL of a
+          PNG or a JPEG. The server fetches nothing: other URLs, video and audio get a 400, as does any media part
+          on a server started without <code>--mmproj</code>.</li>
+        <li><b>Sizes:</b> one token per 32×32 pixels, resized as llama.cpp resizes to between 64 and 16,384 tokens:
+          a 1280×800 screenshot takes 1,000.</li>
+        <li><b>Conversations:</b> a later turn resumes past the images its conversation holds and runs only its
+          new tokens.</li>
+        <li><b>First start:</b> builds the vision programs after the model's own, about 10 minutes more;
+          later starts load them in about 25 s. On Qwen3.8-Flash-Next <code>UD-Q4_K_XL</code> that first start
+          holds 3.9 GiB more until it stops: restart it once.</li>
+        <li><b>Positions:</b> the vision parts take 2 to 4 GiB of the memory for positions, which leaves fewer than
+          the native context on Qwen3.8-Flash-Next <code>UD-Q4_K_XL</code> (about 240,000 of 262,144) and
+          Qwen4-35B-A3B <code>UD-Q8_K_XL</code> (about 930,000 of 1,048,576).</li>
+      </ul>
+      <p class="note">Times to first token by image size: <a href="performance.html#images">Performance</a>.</p>
+    </div>
+  </section>
+
   <section class="sec" id="metrics">
-    <div class="rail"><b>05</b>Metrics</div>
+    <div class="rail"><b>06</b>Metrics</div>
     <div class="body">
       <h2>Prometheus metrics</h2>
       <p><code>/metrics</code> needs no API key and reports:</p>
@@ -224,7 +278,7 @@ stream = client.chat.completions.create(
   </section>
 
   <section class="sec" id="llama-swap">
-    <div class="rail"><b>06</b>llama-swap</div>
+    <div class="rail"><b>07</b>llama-swap</div>
     <div class="body">
       <h2>Behind a model switcher</h2>
       <p>ugollm runs well under <a href="https://github.com/mostlygeek/llama-swap">llama-swap</a>, which starts a
@@ -253,7 +307,7 @@ models:
   </section>
 
   <section class="sec" id="commands">
-    <div class="rail"><b>07</b>Commands</div>
+    <div class="rail"><b>08</b>Commands</div>
     <div class="body">
       <h2>Other commands</h2>
       <dl class="flags">

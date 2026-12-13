@@ -30,7 +30,7 @@
   "license": "https://spdx.org/licenses/MIT.html",
   "copyrightYear": 2026,
   "image": "https://uvar-apps.github.io/ugollm/img/og.png",
-  "keywords": "LLM server, OpenAI-compatible, GGUF, tinygrad, AMD Strix Halo, Ryzen AI Max, gfx1151, Qwen4, Qwen3.8-Flash-Next, speculative decoding, MTP, local inference",
+  "keywords": "LLM server, OpenAI-compatible, GGUF, tinygrad, AMD Strix Halo, Ryzen AI Max, gfx1151, Qwen4, Qwen3.8-Flash-Next, speculative decoding, MTP, vision, images, local inference",
   "isAccessibleForFree": true
 }
 </script>
@@ -67,8 +67,8 @@
       <h1 class="rise d1">Qwen4 and Flash-Next<span class="thin">served from one Strix&nbsp;Halo.</span></h1>
       <p class="lede rise d2">ugollm serves quantized GGUF models on AMD Strix Halo (Ryzen AI Max, <code>gfx1151</code>)
         under Linux. It runs Qwen4-35B-A3B and Qwen3.8-Flash-Next at their native contexts, drafts with the
-        models' own multi-token-prediction (MTP) blocks, and runs several requests at once in batched
-        draft-and-verify cycles.</p>
+        models' own multi-token-prediction (MTP) blocks, runs several requests at once in batched
+        draft-and-verify cycles, and takes images through the models' vision encoders.</p>
       <div class="btns rise d3">
         <a class="btn primary" href="#quickstart">Quickstart →</a>
         <a class="btn" href="guide.html">Guide</a>
@@ -228,6 +228,11 @@ print(reply.choices[0].message.content)</code></pre>
         <div class="cell"><span class="code-id">F-06 · Kernels</span><h3>Own GPU kernels where it counts</h3>
           <p>Expert layers, prefill grouped by expert, the DeltaNet block, sparse attention: written for
             <code>gfx1151</code> where tinygrad has no fast path. Compiled programs are kept between starts.</p></div>
+        <div class="cell" style="grid-column: 1 / -1"><span class="code-id">F-07 · Images</span><h3>Images in chat requests</h3>
+          <p>With <code>--mmproj</code> and the model's own vision encoder, user messages carry PNG and JPEG images
+            as <code>data:</code> URLs, on both models and at the production flags. A conversation's later turns
+            resume past its images, and the output is checked against llama.cpp on the same images. On
+            <code>main</code>, after release 2.1: <a href="guide.html#images">Images</a>.</p></div>
       </div>
       <p class="note" style="margin-top:16px">Outputs are checked by an oracle harness against tinygrad's own
         engine and against llama.cpp running the same file, with stored reference records.</p>
@@ -256,7 +261,9 @@ print(reply.choices[0].message.content)</code></pre>
       <p class="note">Qwen3.8-Flash-Next's MTP block ships in a GGUF of its own
         (<code>mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf</code>): put it next to the model, in the directory above,
         or in an <code>MTP</code> directory of either, or name it with <code>--mtp</code>. Qwen4-35B-A3B's is
-        inside its file. Qwen3.8-27B still serves, but is no longer worked on.</p>
+        inside its file. For images, pass the model's own <code>mmproj-BF16.gguf</code>, at the top of the same
+        repository, with <code>--mmproj</code>. Qwen3.8-27B and Qwen3.8-Flash-Next <code>UD-IQ4_XS</code> still
+        serve, but are no longer worked on or re-verified.</p>
     </div>
   </section>
 
@@ -291,6 +298,7 @@ print(reply.choices[0].message.content)</code></pre>
         <li><span class="num">05</span><div><a href="https://github.com/uvar-apps/ugollm/blob/main/docs/05-qwen4-35b-a3b.md">Qwen4-35B-A3B</a><span>Research, plan and results</span></div></li>
         <li><span class="num">06</span><div><a href="https://github.com/uvar-apps/ugollm/blob/main/docs/06-qwen4-own-code.md">Qwen4 on its own code</a><span>How Qwen4-35B-A3B runs on code of its own, and the proof that no other model changed</span></div></li>
         <li><span class="num">07</span><div><a href="https://github.com/uvar-apps/ugollm/blob/main/docs/07-concurrent-requests.md">Concurrent requests</a><span>Serving several requests at once: research, plan and every step's results</span></div></li>
+        <li><span class="num">08</span><div><a href="https://github.com/uvar-apps/ugollm/blob/main/docs/08-vision.md">Vision</a><span>Images through the mmproj files: analysis, design, plan and every step's results</span></div></li>
       </ul>
     </div>
   </section>

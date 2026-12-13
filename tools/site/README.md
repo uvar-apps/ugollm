@@ -7,8 +7,8 @@ Newsreader) load from Google Fonts; nothing else comes from outside.
 | Path | Content |
 |---|---|
 | `site/index.html` | Home: what ugollm is, figure 1 (draft and verify, animated), key figures, quickstart, the two measurement tables, features, model files, requirements, the documents |
-| `site/guide.html` | Install, first start, flags, clients, metrics, llama-swap, other commands |
-| `site/performance.html` | Measurements: one request, many at once (figure 2), drafting, long context, kernels |
+| `site/guide.html` | Install, first start, flags, clients, images, metrics, llama-swap, other commands |
+| `site/performance.html` | Measurements: one request, many at once (figure 2), drafting, long context, kernels, images |
 | `site/404.html` | Not-found page (absolute `/ugollm/` links, `noindex`) |
 | `site/sitemap.xml` | Public pages for search engines (add new pages here) |
 | `site/assets/` | `site.css` (all styles), `site.js` (theme, copy buttons, figure 1), `favicon.svg` |

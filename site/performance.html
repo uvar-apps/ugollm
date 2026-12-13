@@ -48,6 +48,7 @@
       <li><a href="#drafting">Drafting</a></li>
       <li><a href="#long-context">Long context</a></li>
       <li><a href="#kernels">Kernels</a></li>
+      <li><a href="#images">Images</a></li>
     </ul>
   </section>
 
@@ -279,6 +280,35 @@
         Q6_K experts (<code>UD-Q4_K_XL</code> prefill 1,070 → 2,420 tok/s), the tiled kernel with BF16 and F16
         weights (<code>UD-Q8_K_XL</code> prefill 2,231 tok/s instead of 1,344), and <code>qsa</code> with wider
         loads (a decode step at 1M positions 50.1 → 27.4 ms). Those figures are from the first port.</p>
+    </div>
+  </section>
+
+  <section class="sec" id="images">
+    <div class="rail"><b>06</b>Images</div>
+    <div class="body">
+      <h2>Images: time to first token</h2>
+      <p>One image request at a time: a screenshot-like picture of an editor window, a new conversation each,
+        <code>max_tokens</code> 1, 5 requests a size, at the production flags with <code>--mmproj</code>, on starts
+        that loaded their programs. Gufo 616aafff ran the same requests with the same mmproj file (not on <code>UD-Q8_K_XL</code>).</p>
+      <div class="table">
+        <table>
+          <caption>Table 8 — Time to first token, per-request medians, Gufo's in brackets; 2026-12-12, docs/08, sections 22.4 and 22.5</caption>
+          <thead><tr><th scope="col">Image</th><th scope="col">Qwen4-35B-A3B <small>UD-Q4_K_XL</small></th><th scope="col">Qwen4-35B-A3B <small>UD-Q8_K_XL</small></th><th scope="col">Qwen3.8-Flash-Next <small>UD-Q4_K_XL</small></th></tr></thead>
+          <tbody>
+            <tr><th scope="row">1280×800 <small>1,002 tokens</small></th><td class="n">1.17 s <em>(0.86)</em></td><td class="n">1.30 s</td><td class="n">1.78 s <em>(1.30)</em></td></tr>
+            <tr><th scope="row">1920×1080 <small>2,042 tokens</small></th><td class="n">2.47 s <em>(2.06)</em></td><td class="n">2.67 s</td><td class="n">3.55 s <em>(2.76)</em></td></tr>
+            <tr><th scope="row">2560×1440 <small>3,602 tokens</small></th><td class="n">5.04 s <em>(4.74)</em></td><td class="n">5.31 s</td><td class="n">6.75 s <em>(5.98)</em></td></tr>
+            <tr><th scope="row">3840×2160 <small>8,162 tokens</small></th><td class="n">17.16 s <em>(18.46)</em></td><td class="n">17.51 s</td><td class="n">22.78 s <em>(21.15)</em></td></tr>
+            <tr><th scope="row">Median of all 20</th><td class="n">3.81 s <em>(3.39)</em></td><td class="n">4.04 s</td><td class="n">5.14 s <em>(4.42)</em></td></tr>
+            <tr><th scope="row">Total of all 20</th><td class="n">129.7 s <em>(130.3)</em></td><td class="n">135.1 s</td><td class="n">174.2 s <em>(156.0)</em></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">From 2,000 tokens up most of the time is the encode: 13.0&nbsp;s of the largest image on
+        Qwen4-35B-A3B, 15.6&nbsp;s on Qwen3.8-Flash-Next. While an image encodes, the other sessions wait. Gufo ran
+        with 2 sessions on Qwen4 and 3 on Flash-Next, the most it takes at the native context; where its lead at
+        the smaller sizes comes from is not traced. Against llama.cpp on the same images, the top token agrees at
+        109 to 110 of 112 positions on the three files.</p>
     </div>
   </section>
 </div>
