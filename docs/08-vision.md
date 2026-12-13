@@ -2774,12 +2774,26 @@ share one key.
 
 ### 23.2 What V8 leaves
 
-- **Two outdated texts in code**, left because each is code a server runs:
-  - the `--mmproj` help in `server/serve.py` still says "Qwen4-35B-A3B, one session, at its native context in this
-    version" (V3's). That file runs in every server, so changing it needs the maintainer's approval (AGENTS.md,
-    rule 3). It moves no program key;
-  - `ugollm.vision.serve`'s module text and its refusal of other models (19.7). Editing them moves every vision
-    set's key: about 10 minutes of building per file at the next `--mmproj` start.
+- **An outdated text in code:** `ugollm.vision.serve`'s module text and its refusal of other models (19.7). Editing
+  them moves every vision set's key: about 10 minutes of building per file at the next `--mmproj` start. The other
+  one, the `--mmproj` help in `server/serve.py`, was corrected after V8 with the maintainer's approval (23.3).
 - **What V7 left** (22.8) stands: the call plan around an image, the encode holding up every session, Gufo's lead
   per request, the first start's memory, the padding's bound at a jump proven on the CPU only.
+
+### 23.3 The `--mmproj` help (2026-12-13)
+
+The help of `ugollm serve --mmproj` said "Qwen4-35B-A3B, one session, at its native context in this version" (V3's).
+It now says "Qwen4-35B-A3B and Qwen3.8-Flash-Next, one session or --sessions N --batch-verify; not with --batch,
+--draft-model or --yarn": what `ugollm.vision_speed.serve` accepts and refuses. "At its native context" went: the
+positions fall below it on two files (decision 9). `src/ugollm/server/serve.py` runs in every server, so the
+maintainer approved the change (AGENTS.md, rule 3), proved as HANDOFF.md 3.3 describes:
+
+- **What changed:** the two files' syntax trees are equal apart from that help string. `ugollm serve --help` from
+  each tree printed its own text, which shows that the change's tree, first on the path, was the one running.
+- **The replay without `--mmproj`** (main 1711663 against a worktree holding the change, 12:32 to 12:45, the
+  production flags, the scratch program directories of 22.6): IDENTICAL on Qwen4 `UD-Q4_K_XL`, `UD-Q8_K_XL` and
+  Flash-Next `UD-Q4_K_XL`, 8 requests each. Every server loaded its saved programs.
+- **Not run:** the golden records, which run `ugollm oracle check`: it builds the parser but never prints the help,
+  and nothing else changed. No `--mmproj` server was started: that no vision set's key moves is inferred from the key
+  code, which hashes `src/ugollm/vision` and `src/ugollm/vision_speed`, not `src/ugollm/server`.
 

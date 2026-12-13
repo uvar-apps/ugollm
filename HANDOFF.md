@@ -552,8 +552,7 @@ Each is listed with where its details are.
       check ran an image call with a jump pending;
     - **positions below the native context** with `--mmproj` on Flash-Next `UD-Q4_K_XL` and Qwen4 `UD-Q8_K_XL`
       (accepted, decision 9);
-    - **outdated texts:** `ugollm.vision.serve`'s (4.2), and the `--mmproj` help in `server/serve.py`, which still
-      says Qwen4-35B-A3B and one session;
+    - **an outdated text:** `ugollm.vision.serve`'s (4.2);
     - **no tool for the second proof of 3.4:** the conversations sent beside the replay came from a scratch script
       that is not in `tools/`.
 12. **New phases** (structured output and the rest of phase 5) are not started: ask before starting one.
