@@ -3,8 +3,8 @@
 An OpenAI-compatible LLM server for quantized GGUF models, built on [tinygrad](https://github.com/tinygrad/tinygrad)
 and tuned for AMD Strix Halo (Ryzen AI Max, `gfx1151`) under Linux. It serves Qwen3.8-Flash-Next and
 Qwen4-35B-A3B at their native contexts (262,144 and 1,048,576 tokens), drafts with the models' own
-multi-token-prediction (MTP) blocks, and runs several requests at once in batched draft-and-verify cycles.
-Website: <https://uvar-apps.github.io/ugollm/>.
+multi-token-prediction (MTP) blocks, runs several requests at once in batched draft-and-verify cycles, and takes
+images through the models' vision encoders ([Images](#images)). Website: <https://uvar-apps.github.io/ugollm/>.
 
 Formerly tinyllm (renamed on 2026-12-10, since many other projects use that name). The git history and the tags up
 to `phase-2` keep the old name; GitHub redirects the old repository address here.
@@ -64,7 +64,9 @@ total stays near one request's rate (last column):
 | Qwen3.8-Flash-Next `UD-IQ4_XS` | 62.4 tok/s (31.1) | 78.7 tok/s (19.4) | 107.0 tok/s (13.4) | 45.8–47.3 tok/s |
 | Qwen3.8-Flash-Next `UD-Q4_K_XL` | 59.6 tok/s (29.8) | 78.9 tok/s (19.7) | 4 sessions at most | about 45 tok/s |
 
-Qwen3.8-27B still serves, but is no longer worked on.
+Qwen3.8-27B and Flash-Next `UD-IQ4_XS` still serve, but are out of scope since 2026-12-10: no longer worked on or
+re-verified, and their numbers here are from that date or earlier. The 27B refuses `--mmproj`; `UD-IQ4_XS` takes
+it, but was never checked with images.
 
 ```bash
 git clone https://github.com/uvar-apps/ugollm
@@ -94,8 +96,9 @@ starts load them and are ready in 1 to 4 minutes, most of it reading the model f
 [Setup](#setup) and [Serving](#serving).
 
 `ugollm serve` answers OpenAI's chat and completions APIs, with streaming, reasoning, tool calls, stop strings,
-seeds and logprobs. Built so far: the single-stream server (phase 1), concurrent requests (phase 2,
-docs/07-concurrent-requests.md) and MTP speculative decoding (from phase 3). Below it sit the tools every phase is
+seeds and logprobs, and with `--mmproj` images. Built so far: the single-stream server (phase 1), concurrent
+requests (phase 2, docs/07-concurrent-requests.md), MTP speculative decoding (from phase 3) and images
+(docs/08-vision.md, after `phase-2.1`). Below it sit the tools every phase is
 measured against: model inspection, a benchmark harness with recorded baselines, and an oracle harness that checks
 outputs against tinygrad's own engine and against llama.cpp.
 
@@ -107,7 +110,8 @@ outputs against tinygrad's own engine and against llama.cpp.
 - [docs/06-qwen4-own-code.md](docs/06-qwen4-own-code.md): how Qwen4-35B-A3B runs on code of its own, and the proof
   that no other model changed
 - [docs/07-concurrent-requests.md](docs/07-concurrent-requests.md): serving several requests at once, research and plan; step C0's probes and baselines in its section 13, step C1 (Qwen4's `--sessions`) in section 14, step C2 (Flash-Next's) in section 15, step C3 (Qwen4's batched decoding, `--batch`) in section 16, step C4 (Qwen4's batched draft and verify, `--batch-verify`) in section 17, step C5 (Flash-Next's, `--batch-verify`) in section 18, step C6 (prompts beside decoders, tried and shelved) in section 19, the last pass on Qwen4 `UD-Q8_K_XL` in section 20 and on Flash-Next `UD-Q4_K_XL` in section 21 (`tools/flash_verify_probe.py` and `tools/flash_verify_rows_check.py`: Flash-Next's own; `tools/verify_probe.py`: a batched cycle's cost and rows alike; `tools/verify_batch_rows_check.py`: a built set's rows alike; `tools/batch_bench.py`: N requests decoding at once; `tools/concurrent_bench.py`: N users of a server with an agent's side requests; `tools/rows_probe.py`: a decode step's cost against rows and invariance across row counts)
-- [docs/08-vision.md](docs/08-vision.md): images through the mmproj files, analysis, design and plan (steps V0–V8); not built yet
+- [docs/08-vision.md](docs/08-vision.md): images through the mmproj files, analysis, design, plan (steps V0–V8) and
+  each step's results (sections 15–23)
 - [HANDOFF.md](HANDOFF.md): for whoever takes the project over: where it stands, setting up a machine, validating a
   change, the open items and the decisions already made; [AGENTS.md](AGENTS.md): the rules for coding agents
 
@@ -373,6 +377,105 @@ print(reply.choices[0].message.content)
 `tools/openai_sdk_check.py --base-url ...` runs the phase 1 checks against a running server; `tools/spec_check.py`
 compares speculative and plain decoding on a model.
 
+## Images
+
+`--mmproj FILE` gives the server the model's vision encoder, and chat requests can then carry images, on
+Qwen4-35B-A3B and Qwen3.8-Flash-Next (docs/08-vision.md). Built after the `phase-2.1` release: use a checkout of
+`main`.
+
+```bash
+uv run ugollm serve Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf --sessions 8 --batch-verify --mmproj ~/.cache/models/Qwen4-35B-A3B-GGUF/mmproj-BF16.gguf --port 8000
+```
+
+```python
+import base64
+
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="none")
+with open("screenshot.png", "rb") as f:
+    url = "data:image/png;base64," + base64.b64encode(f.read()).decode()
+content = [
+    {"type": "text", "text": "What does this screenshot show?"},
+    {"type": "image_url", "image_url": {"url": url}},
+]
+reply = client.chat.completions.create(
+    model="Qwen4-35B-A3B",
+    messages=[{"role": "user", "content": content}],
+)
+print(reply.choices[0].message.content)
+```
+
+- **The file:** each model's own `mmproj-BF16.gguf`, at the top of the model's Hugging Face repository
+  (`unsloth/Qwen4-35B-A3B-GGUF`, `unsloth/Qwen3.8-Flash-Next-GGUF`). Give its path: the two files have one name.
+  The two encoders differ in their last projection, and the server refuses one that does not fit the model.
+  The BF16 file is the one tested.
+- **Modes:** one session, or `--sessions N --batch-verify`, as in the quickstart (on Flash-Next `UD-Q4_K_XL`:
+  `--draft-temperature 1 --sessions 4 --batch-verify`). With `--mmproj` the server refuses `--sessions` without
+  `--batch-verify`, `--batch`, `--draft-model`, `--yarn`, a `--ctx` past the native context and `--speculative 0`,
+  and models other than these two.
+- **Requests:** OpenAI's `image_url` parts in user messages, each a base64 `data:` URL of a PNG or a JPEG. The
+  server fetches nothing: any other URL is a 400, and so are video and audio parts and an image in a system,
+  assistant or tool message. Without `--mmproj` the server answers 400 to any image, video or audio part instead
+  of dropping it.
+- **Sizes:** an image becomes one token per 32×32 pixels, resized as llama.cpp resizes it to between 64 and 16,384
+  tokens: a 1280×800 screenshot takes 1,000, and 2 more for the tokens that open and close it (the table below
+  counts those). An image whose sides differ by more than 200 times is refused. A PNG
+  gives llama.cpp's pixels exactly; a JPEG can differ slightly, since the two JPEG decoders differ
+  (docs/08-vision.md, section 17).
+- **Conversations:** a later turn resumes past the images its conversation already holds and runs only its new
+  tokens, as text does (at the server, 120 of 120 later turns, 0.23 to 0.53 s to the first token). A prompt that
+  departs from what a session holds resumes from the nearest checkpoint, images included: the keys cached after
+  an image are turned to where the new prompt puts them. On Flash-Next an edit before an image can then flip a
+  first token that is a near tie in llama.cpp itself, which a run from scratch keeps (docs/08-vision.md, sections
+  21.3 to 21.5). An image is matched by its pixels: the same picture sent again is reused, another never.
+- **Against llama.cpp** (v1.1.1, on the CPU): seven prompts with one or two images of 64 to 4,096 tokens, each
+  followed by llama.cpp's own 16 greedy tokens. The same top token at 110, 109 and 110 of the 112 positions on
+  Qwen4 `UD-Q4_K_XL`, `UD-Q8_K_XL` and Flash-Next `UD-Q4_K_XL`, with a mean log-probability difference of 0.031,
+  0.020 and 0.024 (docs/08-vision.md, section 22.6). The text records score 107 and 108 of 112 against the same
+  llama.cpp.
+
+Time to first token for one image request: screenshot-like pictures of an editor window, a new conversation each,
+`max_tokens` 1, one request at a time, 5 requests a size. Per-request medians at the production flags, on loaded
+starts, 2026-12-12 (docs/08-vision.md, sections 22.4 and 22.5), and Gufo 616aafff with the same mmproj file on the
+same requests:
+
+| Image | Qwen4 `UD-Q4_K_XL` | Qwen4 `UD-Q8_K_XL` | Flash-Next `UD-Q4_K_XL` | Gufo, Qwen4 `UD-Q4_K_XL` | Gufo, Flash-Next |
+|---|---|---|---|---|---|
+| 1280×800, 1,002 tokens | 1.17 s | 1.30 s | 1.78 s | 0.86 s | 1.30 s |
+| 1920×1080, 2,042 tokens | 2.47 s | 2.67 s | 3.55 s | 2.06 s | 2.76 s |
+| 2560×1440, 3,602 tokens | 5.04 s | 5.31 s | 6.75 s | 4.74 s | 5.98 s |
+| 3840×2160, 8,162 tokens | 17.16 s | 17.51 s | 22.78 s | 18.46 s | 21.15 s |
+| All 20: median; total | 3.81 s; 129.7 s | 4.04 s; 135.1 s | 5.14 s; 174.2 s | 3.39 s; 130.3 s | 4.42 s; 156.0 s |
+
+- **Where the time goes:** from 2,000 tokens up most of it is the encode (13.0 s of the largest image on Qwen4,
+  15.6 s on Flash-Next). The rest takes 0.14 to 0.30 s more on Qwen4 than as many tokens sent as text, 0.37 to
+  0.55 s more on Flash-Next (estimated from text requests of other lengths).
+- **Gufo** is level in total on Qwen4 and ahead per request (median 3.39 s against 3.81 s), ahead at the three
+  smaller sizes and behind at the largest; on Flash-Next it is ahead at every size. It ran with 2 sessions on Qwen4
+  and 3 on Flash-Next, the most it takes at the native context; the requests came one at a time. Where its lead
+  comes from is not traced: its log does not give the encode apart.
+- **An encode holds up every session:** while an image encodes, the other sessions' requests wait.
+
+Start-up and memory:
+- **The first start with `--mmproj`** builds the vision programs after the model's own: 9.4 to 10.7 minutes more
+  at the production flags. They are saved in the folder `vision` of the program directory, and later starts
+  load them in about 25 s. They are built again after any change to tinygrad, to the model's programs or to the
+  vision sources.
+- **That first start holds more memory until the server stops:** 3.9 GiB more on Flash-Next `UD-Q4_K_XL`, so it
+  serves 106,620 positions instead of about 240,000. The next start loads the programs and holds what it should.
+- **Positions** (docs/08-vision.md, decision 9): the vision parts take 2 to 4 GiB of the memory for positions. On
+  loaded starts at the production flags (2026-12-12), Flash-Next `UD-Q4_K_XL` served 237,579 to 241,503 positions,
+  short of its 262,144, and Qwen4 `UD-Q8_K_XL` 928,071 to 933,631, short of 1,048,576; Qwen4 `UD-Q4_K_XL` served
+  1,602,789 to 1,606,336, more than its native context. The count varies between starts with the memory free at
+  the start. A request longer than the sessions' positions ends with "no memory for positions up to N", as
+  without `--mmproj`.
+
+`tools/vision_bench.py --base-url URL` times image requests against a running server (`--text`: the same
+questions with text instead of images). `tools/vision_check.py` runs docs/08's checks on a model file (the
+references against llama.cpp, the state after an image, reuse, resuming, and image calls beside other sessions),
+and `tools/vision_encoder_check.py` holds the encoder to float64 on the GPU.
+
 ## Commands
 
 The examples use Qwen3.8-27B's files, which have recorded baselines in `bench/baselines`. `inspect`, `bench` and
@@ -517,7 +620,8 @@ test, check, build and server runs alone, through `tools/guard.sh LOG -- command
 
 Layout: `src/ugollm` (the package: `server`, `frontend`, `engine`, `runner`, `models`, `weights`, `tg`, where the
 single-stream code of the other models meets tinygrad, `sessions`, concurrent requests (`qwen4*` and `flash*`
-files for each model), and `qwen4`, Qwen4-35B-A3B's own code; `server/serve.py` dispatches to each), `tests` (with reference records in `tests/golden`, Qwen4's in `tests/golden/qwen4`),
+files for each model), `qwen4`, Qwen4-35B-A3B's own code, and `vision` to `vision_speed`, images, one step of
+docs/08 each; `server/serve.py` dispatches to each), `tests` (with reference records in `tests/golden`, Qwen4's in `tests/golden/qwen4`),
 `bench/baselines` (recorded performance), `tools` (checks, build, fetch and one-off measurement scripts, the job
 guard `guard.sh`, `compare_lines.py` for replay proofs), `site` (the website).
 
