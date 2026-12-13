@@ -405,7 +405,8 @@ def add_parser(sub: Any) -> None:
         default=None,
         metavar="GGUF",
         help="the model's vision encoder (e.g. mmproj-BF16.gguf), to take images in chat requests; without it "
-        "image parts get a 400. Qwen4-35B-A3B, one session, at its native context in this version",
+        "image parts get a 400. Qwen4-35B-A3B and Qwen3.8-Flash-Next, one session or --sessions N --batch-verify; "
+        "not with --batch, --draft-model or --yarn",
     )
     sp.add_argument(
         "--program-cache",
